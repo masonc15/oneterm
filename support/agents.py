@@ -37,7 +37,8 @@ def write(path, value):
 
 
 def processes():
-    out = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,pgid=,tpgid=,tty=,args='], text=True)
+    # A process's argv can hold bytes that are not UTF-8; one must not break the listing.
+    out = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,pgid=,tpgid=,tty=,args='], text=True, errors='replace')
     result = {}
     for line in out.splitlines():
         parts = line.strip().split(None, 5)
