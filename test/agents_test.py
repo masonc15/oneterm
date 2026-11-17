@@ -187,6 +187,15 @@ class AgentTests(unittest.TestCase):
         self.assertIsNone(a.hook_owner('claude', {parent: dict(base, ppid=123), 123: pi}))
         self.assertIsNone(a.hook_owner('claude', {parent: dict(base, tty='??')}))
 
+    def test_ancestors_hold_only_this_process_chain(self):
+        chain = a.ancestors()
+        self.assertEqual(chain[os.getppid()]['pid'], os.getppid())
+        self.assertNotIn(os.getpid(), chain)
+        pid = os.getppid()
+        for _ in chain:
+            pid = chain[pid]['ppid']
+        self.assertNotIn(pid, chain)  # every entry is on the one path up from the parent
+
     def test_safe_stop_and_identity_protection(self):
         with tempfile.TemporaryDirectory() as tmp:
             a.HOME = Path(tmp)

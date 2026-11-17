@@ -18,6 +18,7 @@ LINUX = sys.platform.startswith('linux')
 UUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 # Resume writes its settings to the transcript at startup; a turn writes again later.
 RESUME_QUIET_SECONDS = 10
+FIELDS = 'pid=,ppid=,pgid=,tpgid=,tty=,args='
 
 
 def read(path):
@@ -36,15 +37,38 @@ def write(path, value):
     tmp.replace(path)
 
 
+def parse(line):
+    parts = line.strip().split(None, 5)
+    if len(parts) != 6:
+        return None
+    pid, ppid, pgid, tpgid, tty, args = parts
+    return dict(pid=int(pid), ppid=int(ppid), pgid=int(pgid), tpgid=int(tpgid), tty=tty, args=args)
+
+
 def processes():
     # A process's argv can hold bytes that are not UTF-8; one must not break the listing.
-    out = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,pgid=,tpgid=,tty=,args='], text=True, errors='replace')
+    out = subprocess.check_output(['ps', '-axo', FIELDS], text=True, errors='replace')
+    return {p['pid']: p for p in map(parse, out.splitlines()) if p}
+
+
+def ancestors():
+    """Only this process's ancestor chain.
+
+    Hooks run on every tool call, often several at once, and listing every process
+    costs about 300 ms on a busy Mac. That was enough to push hooks past their timeout.
+    """
     result = {}
-    for line in out.splitlines():
-        parts = line.strip().split(None, 5)
-        if len(parts) == 6:
-            pid, ppid, pgid, tpgid, tty, args = parts
-            result[int(pid)] = dict(pid=int(pid), ppid=int(ppid), pgid=int(pgid), tpgid=int(tpgid), tty=tty, args=args)
+    pid = os.getppid()
+    while pid > 0 and pid not in result:
+        try:
+            out = subprocess.check_output(['ps', '-p', str(pid), '-o', FIELDS], text=True, errors='replace', stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            break
+        p = parse(out)
+        if not p:
+            break
+        result[pid] = p
+        pid = p['ppid']
     return result
 
 
@@ -163,7 +187,7 @@ def hook(kind):
     # without a transcript. They can't be resumed, and must not replace the user's session.
     if kind == 'codex' and not data.get('transcript_path'):
         return
-    p = hook_owner(kind, processes())
+    p = hook_owner(kind, ancestors())
     if not p:
         return
     pid = p['pid']
