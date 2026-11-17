@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import time
@@ -195,6 +196,19 @@ class AgentTests(unittest.TestCase):
         for _ in chain:
             pid = chain[pid]['ppid']
         self.assertNotIn(pid, chain)  # every entry is on the one path up from the parent
+
+    def test_install_replaces_the_bare_python3_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = home / '.claude/settings.json'
+            config.parent.mkdir()
+            script = shlex.quote(str(Path(a.__file__).resolve()))
+            old = {'type': 'command', 'command': 'python3 %s --hook claude' % script, 'timeout': 5}
+            config.write_text(json.dumps({'hooks': {'Stop': [{'hooks': [old]}]}}))
+            env = dict(os.environ, HOME=tmp, ONETERM_HOME=str(home / '.oneterm'))
+            subprocess.run([os.sys.executable, str(Path(a.__file__)), '--install'], env=env, check=True, capture_output=True)
+            commands = [h['command'] for g in json.loads(config.read_text())['hooks']['Stop'] for h in g['hooks']]
+            self.assertEqual(commands, ['%s %s --hook claude' % (a.PYTHON, script)])
 
     def test_safe_stop_and_identity_protection(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -19,6 +19,8 @@ UUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 # Resume writes its settings to the transcript at startup; a turn writes again later.
 RESUME_QUIET_SECONDS = 10
 FIELDS = 'pid=,ppid=,pgid=,tpgid=,tty=,args='
+# Bare python3 can resolve to a version manager's shim, which adds about 200 ms to every hook.
+PYTHON = '/usr/bin/python3' if os.access('/usr/bin/python3', os.X_OK) else 'python3'
 
 
 def read(path):
@@ -425,9 +427,11 @@ def install():
         hooks = data.setdefault('hooks', {})
         for event in events + (['PostToolUseFailure', 'Notification', 'StopFailure'] if kind == 'claude' else ['Interrupt']):
             groups = hooks.setdefault(event, [])
-            command = 'python3 %s --hook %s' % (shlex.quote(script), kind)
+            command = '%s %s --hook %s' % (PYTHON, shlex.quote(script), kind)
+            # Earlier installs wrote bare python3; update those entries in place.
+            legacy = 'python3 %s --hook %s' % (shlex.quote(script), kind)
             handler = {'type': 'command', 'command': command, 'timeout': 3 if event in {'SessionEnd', 'Interrupt'} else 5}
-            found = [h for g in groups for h in g.get('hooks', []) if h.get('command') == command]
+            found = [h for g in groups for h in g.get('hooks', []) if h.get('command') in {command, legacy}]
             if found:
                 for h in found:
                     h.update(handler)
