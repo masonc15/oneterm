@@ -12,7 +12,7 @@ export interface RestoreResult {
 function spec(item: Item): OpenSpec {
 	const localCwd = item.remote?.localCwd ?? item.cwd;
 	const cwd = existsSync(localCwd) ? localCwd : homedir();
-	const cmd = restoreCommand(item);
+	const cmd = restoreCommand(item, { resume: true });
 	if (!cmd) return { cwd };
 	// Forced generic commands are typed but not run; agents and SSH resume normally.
 	return { cwd, input: item.kind === "command" ? cmd : `${cmd}\n` };

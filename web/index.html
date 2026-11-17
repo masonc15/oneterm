@@ -339,7 +339,7 @@ function itemRow(item, prev) {
   if (item.queuedAction) chips.push(el("span", { class: "chip queued" }, "reopens when the Mac is back",
     el("button", { onclick: () => act("/api/cancel", { actionId: item.queuedAction }, () => "Cancelled") }, "cancel")));
   else if (pending) chips.push(el("span", { class: "chip wait" }, "finishing current step"));
-  else if (item.interrupted) chips.push(el("span", { class: "chip warn", title: "The agent stopped at a safe point mid-task. Say “continue” after resuming." }, "stopped mid-task"));
+  else if (item.interrupted) chips.push(el("span", { class: "chip warn", title: "The agent stopped mid-task. Restoring it tells the agent to carry on." }, "stopped mid-task"));
   const said = item.lastAssistant || (item.lastUser ? `You: ${item.lastUser}` : "");
   // fr's summary says where the session stands; the agent's last words are on hover.
   const second = item.summary

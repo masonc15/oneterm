@@ -73,7 +73,7 @@ function preview(id: string) {
 	const cmd = restoreCommand(item);
 	if (cmd) out.push(`$ ${cmd}`, "");
 	if (item.summary) out.push(item.summary, "");
-	if (item.interrupted) out.push("Stopped mid-task at a safe point; say \"continue\" after resuming.", "");
+	if (item.interrupted) out.push("Stopped mid-task; restoring it tells the agent to carry on.", "");
 	if (item.lastUser) out.push(`You: ${item.lastUser}`, "");
 	if (item.lastAssistant) out.push(`${item.kind}: ${item.lastAssistant}`);
 	console.log(out.join("\n"));

@@ -30,7 +30,7 @@ export interface Item {
 	lastAssistant?: string;
 	/** fr's one line on where the session stands; filled in for display, never saved. */
 	summary?: string;
-	/** The agent was mid-task and stopped at a safe point; say "continue" after resuming. */
+	/** The agent was mid-task when it stopped; a restore tells it to carry on. */
 	interrupted?: boolean;
 	pid?: number;
 	/** Process birth token, checked before any native or remote stop. */
@@ -147,12 +147,21 @@ export function findItem(stash: Stash, itemId: string): { group: Group; item: It
 	return null;
 }
 
-export function restoreCommand(item: Item): string | undefined {
+/**
+ * What a restored agent that was stopped mid-task is told, so it picks the work back up
+ * without being asked. It ends up in the agent's argv, where the hooks look for the
+ * flags of a headless run, so it can't contain a word like "exec" or "-p".
+ */
+export const RESUME_PROMPT = "Continue where you left off. This session was closed mid-task and has just been reopened, so anything that was still running then has stopped.";
+
+/** The command that reopens an item. With `resume`, an agent that was stopped mid-task also gets RESUME_PROMPT. */
+export function restoreCommand(item: Item, opts: { resume?: boolean } = {}): string | undefined {
 	let command: string | undefined;
 	if (item.kind === "pi" && item.sessionFile) command = `pi --session ${shellQuote(item.sessionFile)}`;
 	else if (item.kind === "claude" && item.sessionId) command = `claude --resume ${shellQuote(item.sessionId)}`;
 	else if (item.kind === "codex" && item.sessionId) command = `codex --no-daemon resume ${shellQuote(item.sessionId)}`;
-	else if (item.kind === "ssh" || item.kind === "command") command = item.command;
+	if (command && opts.resume && item.interrupted) command += ` ${shellQuote(RESUME_PROMPT)}`;
+	if (!command && (item.kind === "ssh" || item.kind === "command")) command = item.command;
 	if (item.remote) {
 		// Login shell supplies the remote agent's PATH, even on hosts with lazy initialization.
 		const body = `export PATH="$HOME/.local/bin:$PATH"; cd -- ${shellQuote(item.cwd)} && ${command ? `exec ${command}` : 'exec "$SHELL" -l'}`;

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 process.env.ONETERM_HOME = mkdtempSync(join(tmpdir(), "oneterm-unit-"));
 const { foreground } = await import("../src/procs.ts");
-const { restoreCommand, config } = await import("../src/store.ts");
+const { restoreCommand, config, RESUME_PROMPT } = await import("../src/store.ts");
 const { parseSsh } = await import("../src/agents.ts");
 import type { Item } from "../src/store.ts";
 
@@ -14,6 +14,23 @@ test("exact resume commands", () => {
 	assert.equal(restoreCommand(item), "claude --resume exact-id");
 	assert.equal(restoreCommand({ ...item, kind: "codex" }), "codex --no-daemon resume exact-id");
 	assert.equal(restoreCommand({ ...item, kind: "pi", sessionFile: "/work/session.jsonl" }), "pi --session /work/session.jsonl");
+});
+test("restoring an agent that stopped mid-task tells it to continue", () => {
+	const busy = { ...item, interrupted: true };
+	assert.equal(restoreCommand(busy, { resume: true }), `claude --resume exact-id '${RESUME_PROMPT}'`);
+	assert.equal(restoreCommand({ ...busy, kind: "codex" }, { resume: true }), `codex --no-daemon resume exact-id '${RESUME_PROMPT}'`);
+	assert.equal(restoreCommand({ ...busy, kind: "pi", sessionFile: "/work/session.jsonl" }, { resume: true }), `pi --session /work/session.jsonl '${RESUME_PROMPT}'`);
+	const remote = restoreCommand({ ...busy, remote: { host: "devbox", argv: ["-t", "devbox"], localCwd: "/tmp" } }, { resume: true });
+	assert.ok(remote?.includes("exec claude --resume exact-id ") && remote.includes("Continue where you left off."));
+	// One that had finished starts idle, and the command shown in lists stays short.
+	assert.equal(restoreCommand(item, { resume: true }), "claude --resume exact-id");
+	assert.equal(restoreCommand(busy), "claude --resume exact-id");
+	assert.equal(restoreCommand({ ...busy, kind: "command", command: "npm run dev" }, { resume: true }), "npm run dev");
+});
+test("the resume prompt can't be taken for the flags of a headless run", () => {
+	const flags = ["-p", "--print", "--output-format", "--headless", "app-server", "exec", "e", "resume"];
+	assert.deepEqual(RESUME_PROMPT.split(/\s+/).filter((w) => flags.includes(w)), []);
+	assert.ok(!RESUME_PROMPT.includes("'"));
 });
 test("SSH is opt-in and does not guess a flattened command", () => {
 	assert.equal(parseSsh("ssh devbox", "/tmp"), null);
