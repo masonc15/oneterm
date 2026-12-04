@@ -25,11 +25,18 @@ const PAGE = process.env.ONETERM_PAGE || new URL("../web/index.html", import.met
 const FONTS = join(dirname(PAGE), "fonts");
 const STATE_FILE = join(DATA, "hub.json");
 
-/** The Mac counts as online if it checked in this recently (its long poll lasts 25 s). */
+/**
+ * The Mac counts as online if it heard back from the hub this recently (its long poll
+ * lasts 25 s). Every reply to the agent carries the hub's clock in AT_HEADER, and the
+ * agent echoes the newest one it received in HEARD_HEADER. A request that arrives on a
+ * flaky link doesn't count until its replies make it back too.
+ */
 const ONLINE_MS = 45_000;
+const AT_HEADER = "x-oneterm-at";
+const HEARD_HEADER = "x-oneterm-heard";
 /** How long a click waits for the Mac before answering "queued". */
 const CLICK_WAIT_MS = 8_000;
-/** A sent action with no reply this long is sent again. */
+/** A sent action with no reply this long is sent again (sooner once the Mac shows it never got it). */
 const RESEND_MS = 60_000;
 /** While the page is open, ask the Mac to recount its tabs this often. */
 const COUNT_EVERY_MS = 2_000;
@@ -75,6 +82,10 @@ interface HubState {
 	groups: Group[];
 	syncedAt: number | null;
 	agentSeenAt: number | null;
+	/** The newest hub time the Mac says it heard back, or null for an agent that doesn't say. */
+	agentHeardAt?: number | null;
+	/** The `at` of the last batch of actions the Mac says it received, or null likewise. */
+	agentGotAt?: number | null;
 	actions: Action[];
 	/** The Mac's last count of its open tabs (not persisted). */
 	tabs?: { counts: unknown; at: number };
@@ -122,8 +133,20 @@ function pending() {
 	return state.actions.filter((a) => !a.doneAt);
 }
 
+/** When the Mac last had a working connection to the hub. */
+function macSeenAt() {
+	return state.agentHeardAt ?? state.agentSeenAt;
+}
+
 function macOnline() {
-	return state.agentSeenAt !== null && Date.now() - state.agentSeenAt < ONLINE_MS;
+	const seen = macSeenAt();
+	return seen != null && Date.now() - seen < ONLINE_MS;
+}
+
+/** Whether the Mac has this action in hand (so it can no longer be cancelled). */
+function delivered(a: Action) {
+	if (!a.sentAt) return false;
+	return state.agentGotAt == null ? true : a.sentAt <= state.agentGotAt;
 }
 
 function itemsOf(groupId: string) {
@@ -134,11 +157,17 @@ function itemsOf(groupId: string) {
 function view() {
 	const tabs = macOnline() && state.tabs && Date.now() - state.tabs.at < COUNT_FRESH_MS ? state.tabs.counts : null;
 	const deleted = new Set(pending().flatMap((a) => (a.type === "delete" ? a.itemIds ?? [] : [])));
-	const restoring = new Map<string, string>();
-	for (const a of pending()) if (a.type === "restore") for (const id of a.itemIds ?? []) restoring.set(id, a.id);
+	const online = macOnline();
+	const restoring = new Map<string, { queuedAction: string; queuedState: "waiting" | "sending" | "running" }>();
+	for (const a of pending()) {
+		if (a.type !== "restore") continue;
+		// waiting: the Mac is away. sending: it's online but hasn't got the click yet. running: it has.
+		const queuedState = delivered(a) ? "running" : online ? "sending" : "waiting";
+		for (const id of a.itemIds ?? []) restoring.set(id, { queuedAction: a.id, queuedState });
+	}
 	let groups = state.groups.map((g) => ({
 		...g,
-		items: g.items.filter((i) => !deleted.has(i.id)).map((i) => (restoring.has(i.id) ? { ...i, queuedAction: restoring.get(i.id) } : i)),
+		items: g.items.filter((i) => !deleted.has(i.id)).map((i) => (restoring.has(i.id) ? { ...i, ...restoring.get(i.id) } : i)),
 	}));
 	// Show moves the Mac hasn't made yet, in the order they were dropped (same rules as restore.ts move()).
 	for (const a of pending()) {
@@ -158,7 +187,7 @@ function view() {
 		groups = groups.map((g) => (g.id === a.groupId ? { ...g, name: a.name || undefined } : g));
 	}
 	groups = groups.filter((g) => g.items.length);
-	return { groups, tabs, mac: { online: macOnline(), seenAt: state.agentSeenAt, syncedAt: state.syncedAt } };
+	return { groups, tabs, mac: { online, seenAt: macSeenAt(), syncedAt: state.syncedAt } };
 }
 
 function enqueue(action: Omit<Action, "id" | "createdAt">) {
@@ -184,8 +213,10 @@ function waitDone(action: Action, ms: number): Promise<boolean> {
 	});
 }
 
-function send(res: ServerResponse, status: number, body: unknown, type = "application/json") {
-	res.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+function send(res: ServerResponse, status: number, body: unknown, type = "application/json", at?: number) {
+	const headers: Record<string, string> = { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" };
+	if (at !== undefined) headers[AT_HEADER] = String(at);
+	res.writeHead(status, headers);
 	res.end(typeof body === "string" ? body : JSON.stringify(body));
 }
 
@@ -214,16 +245,29 @@ function setGroups(groups: unknown) {
 	state.syncedAt = Date.now();
 }
 
+/** Note what the Mac says it heard back; agents too old to say anything keep the old rules. */
+function noteHeard(req: IncomingMessage, url: URL) {
+	const heard = Number(req.headers[HEARD_HEADER]);
+	if (req.headers[HEARD_HEADER] !== undefined && Number.isFinite(heard)) state.agentHeardAt = Math.max(state.agentHeardAt ?? 0, heard);
+	const got = url.searchParams.get("got");
+	if (url.pathname === "/api/agent/next" && got !== null && Number.isFinite(Number(got))) state.agentGotAt = Number(got);
+}
+
 async function handleAgent(req: IncomingMessage, res: ServerResponse, url: URL) {
 	if (!agentAuthorized(req)) return send(res, 401, { error: "unauthorized" });
 	state.agentSeenAt = Date.now();
+	noteHeard(req, url);
+	const reply = (status: number, body: unknown, at = Date.now()) => send(res, status, body, "application/json", at);
 
 	if (req.method === "GET" && url.pathname === "/api/agent/next") {
+		// The agent asks again only after handling its last batch, so anything sent since the
+		// batch it says it got was lost on the way and goes out again now.
+		let at = 0;
 		const take = () => {
 			prune();
-			const now = Date.now();
-			const ready = pending().filter((a) => !a.sentAt || now - a.sentAt > RESEND_MS);
-			for (const a of ready) a.sentAt = now;
+			at = Date.now();
+			const ready = pending().filter((a) => !delivered(a) || at - a.sentAt! > RESEND_MS);
+			for (const a of ready) a.sentAt = at;
 			if (ready.length) save();
 			return ready;
 		};
@@ -244,15 +288,15 @@ async function handleAgent(req: IncomingMessage, res: ServerResponse, url: URL) 
 			state.agentSeenAt = Date.now();
 			ready = take();
 		}
-		return send(res, 200, { actions: ready });
+		return reply(200, { actions: ready, at }, at);
 	}
 
-	if (req.method !== "POST") return send(res, 404, { error: "not found" });
+	if (req.method !== "POST") return reply(404, { error: "not found" });
 	const data = await readBody(req);
 	if (url.pathname === "/api/agent/state") {
 		setGroups(data.groups);
 		save();
-		return send(res, 200, { ok: true });
+		return reply(200, { ok: true });
 	}
 	if (url.pathname === "/api/agent/done") {
 		const action = state.actions.find((a) => a.id === data.actionId);
@@ -271,9 +315,9 @@ async function handleAgent(req: IncomingMessage, res: ServerResponse, url: URL) 
 		setGroups(data.groups);
 		save();
 		if (action) for (const wake of doneWaiters.get(action.id) ?? []) wake();
-		return send(res, 200, { ok: true });
+		return reply(200, { ok: true });
 	}
-	return send(res, 404, { error: "not found" });
+	return reply(404, { error: "not found" });
 }
 
 async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL) {
@@ -311,7 +355,7 @@ async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL) {
 			if (!list.length) return send(res, 200, { restored: [], missing: [] });
 			const action = enqueue({ type: "restore", itemIds: list });
 			if (macOnline() && (await waitDone(action, CLICK_WAIT_MS))) return send(res, 200, action.result);
-			return send(res, 200, { queued: true, actionId: action.id, count: list.length });
+			return send(res, 200, { queued: true, offline: !macOnline(), actionId: action.id, count: list.length });
 		}
 		case "/api/delete": {
 			const action = enqueue({ type: "delete", itemIds: list });
@@ -335,7 +379,8 @@ async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL) {
 		}
 		case "/api/cancel": {
 			const before = state.actions.length;
-			state.actions = state.actions.filter((a) => a.id !== data.actionId || a.doneAt || a.sentAt);
+			// Once the Mac has a click in hand it may already be acting on it, so that one stays.
+			state.actions = state.actions.filter((a) => a.id !== data.actionId || a.doneAt || delivered(a));
 			save();
 			return send(res, 200, { cancelled: before - state.actions.length });
 		}

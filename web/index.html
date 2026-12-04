@@ -322,7 +322,9 @@ async function act(path, data, done) {
 }
 
 function restoredText(r) {
-  if (r.queued) return `Mac is offline; ${r.count === 1 ? "it reopens" : `${plural(r.count, "terminal")} reopen`} when it's back`;
+  const what = r.count === 1 ? "it reopens" : `${plural(r.count, "terminal")} reopen`;
+  // An older hub doesn't say whether the Mac is offline; it only queued when it was.
+  if (r.queued) return r.offline === false ? `Sent to the Mac; ${what} when it answers` : `Mac is offline; ${what} when it's back`;
   const parts = [];
   if (r.restored.length) parts.push(`Reopened ${r.restored.length === 1 ? r.restored[0] : plural(r.restored.length, "terminal")}`);
   if (r.missing.length) parts.push(`session file missing for ${r.missing.join(", ")}`);
@@ -336,8 +338,13 @@ function itemRow(item, prev) {
     : el("button", { class: "title", title: item.lastUser ? `You: ${item.lastUser}` : "Reopen in Ghostty",
         onclick: () => act("/api/restore", { itemIds: [item.id] }, restoredText) }, item.title);
   const chips = [];
-  if (item.queuedAction) chips.push(el("span", { class: "chip queued" }, "reopens when the Mac is back",
-    el("button", { onclick: () => act("/api/cancel", { actionId: item.queuedAction }, () => "Cancelled") }, "cancel")));
+  if (item.queuedAction) {
+    const text = item.queuedState === "running" ? "reopening" : item.queuedState === "sending" ? "sending to the Mac" : "reopens when the Mac is back";
+    // Once the Mac has the click it may already be reopening, so it can't be called off.
+    const cancel = item.queuedState === "running" ? null
+      : el("button", { onclick: () => act("/api/cancel", { actionId: item.queuedAction }, (r) => r.cancelled ? "Cancelled" : "Too late to cancel; the Mac already has it") }, "cancel");
+    chips.push(el("span", { class: "chip queued" }, text, cancel));
+  }
   else if (pending) chips.push(el("span", { class: "chip wait" }, "finishing current step"));
   else if (item.interrupted) chips.push(el("span", { class: "chip warn", title: "The agent stopped mid-task. Restoring it tells the agent to carry on." }, "stopped mid-task"));
   const said = item.lastAssistant || (item.lastUser ? `You: ${item.lastUser}` : "");

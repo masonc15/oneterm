@@ -30,6 +30,8 @@ interface Action {
 }
 
 const HEARTBEAT_MS = 5 * 60_000;
+/** How long to remember an action's result, so one sent again after a lost reply isn't run twice. */
+const HANDLED_MS = 25 * 3600_000;
 /** How often to look at Ghostty's tabs. Tabs closed this close to Ghostty quitting get saved too. */
 const WATCH_MS = 15_000;
 
@@ -84,14 +86,20 @@ export async function agent() {
 		return;
 	}
 
+	// The newest hub clock reading we got a reply with. Echoing it lets the hub tell a
+	// working connection from one where requests arrive but the replies get lost.
+	let heard = 0;
 	const call = async (path: string, init: RequestInit = {}, timeoutMs = 15_000) => {
 		const res = await fetch(`${config.url}${path}`, {
 			...init,
-			headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json", ...init.headers },
+			headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json", "x-oneterm-heard": String(heard), ...init.headers },
 			signal: AbortSignal.timeout(timeoutMs),
 		});
 		if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
-		return res.json();
+		const body = await res.json();
+		const at = Number(res.headers.get("x-oneterm-at"));
+		if (at > heard) heard = at;
+		return body;
 	};
 
 	// Push the stash when what the page would show changes (the stash itself, or a
@@ -134,20 +142,34 @@ export async function agent() {
 		}
 	};
 
+	// Results of actions already run, by id. The hub sends an action again when it can't
+	// tell we got it, and a restore or stash must not happen twice.
+	const handled = new Map<string, { result: unknown; at: number }>();
+
 	log(`connected to ${config.url}`);
 	let failures = 0;
+	// The `at` of the last batch we received, so the hub can resend one that got lost.
+	let got = 0;
 	for (;;) {
 		try {
-			const { actions } = (await call("/api/agent/next?wait=25", {}, 40_000)) as { actions: Action[] };
+			const batch = (await call(`/api/agent/next?wait=25&got=${got}`, {}, 40_000)) as { actions: Action[]; at?: number };
+			if (typeof batch.at === "number") got = batch.at;
 			failures = 0;
-			for (const action of actions) {
+			for (const [id, h] of handled) if (Date.now() - h.at > HANDLED_MS) handled.delete(id);
+			for (const action of batch.actions) {
 				let result: unknown;
-				try {
-					result = run(action);
-				} catch (err) {
-					result = { error: (err as Error).message };
+				const before = handled.get(action.id);
+				if (before) result = before.result;
+				else {
+					try {
+						result = run(action);
+					} catch (err) {
+						result = { error: (err as Error).message };
+					}
+					// A count is harmless to repeat and comes every few seconds, so it isn't kept.
+					if (action.type !== "count") handled.set(action.id, { result, at: Date.now() });
 				}
-				if (action.type !== "count") log(`${action.type} ${action.itemIds?.length ?? action.scope ?? ""}: ${JSON.stringify(result)}`);
+				if (action.type !== "count") log(`${action.type} ${action.itemIds?.length ?? action.scope ?? ""}${before ? " (sent again; already done)" : ""}: ${JSON.stringify(result)}`);
 				await call("/api/agent/done", { method: "POST", body: JSON.stringify({ actionId: action.id, result, groups: pageGroups() }) });
 			}
 		} catch (err) {
