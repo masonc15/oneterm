@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { LIVE_DIR, readJson } from "./store.ts";
+import { LIVE_DIR, readJson, shellQuote } from "./store.ts";
 import { nativeAgents } from "./agents.ts";
 
 export interface Proc {
@@ -35,10 +35,27 @@ export type Foreground =
 	| { kind: "codex"; pid: number; live: LivePi }
 	| { kind: "pi-unregistered"; pid: number; command: string }
 	| { kind: "agent-unregistered"; agent: "claude" | "codex"; command: string }
-	| { kind: "ssh"; command: string; pid: number }
+	/** `command` is quoted to type back in; `args` is ps's flat line, which parseSsh reads. */
+	| { kind: "ssh"; command: string; args: string; pid: number }
 	| { kind: "command"; command: string; pid: number };
 
 const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu", "login"]);
+const ARGV_SCRIPT = new URL("../support/argv.py", import.meta.url).pathname;
+
+/**
+ * A process's command line, quoted so a shell runs it again as it was. ps joins argv
+ * with spaces, so `ssh host "if a; then b; fi"` comes back as shell syntax that fails
+ * to parse. Read the real argv instead, and fall back to ps's line if that fails or
+ * doesn't match it (the pid was reused).
+ */
+export function commandLine(proc: Pick<Proc, "pid" | "args">): string {
+	try {
+		const out = execFileSync("python3", ["-I", ARGV_SCRIPT, String(proc.pid)], { encoding: "utf8", timeout: 3_000 });
+		const argv = (JSON.parse(out) as Record<string, string[] | null>)[String(proc.pid)];
+		if (argv?.length && argv.join(" ") === proc.args) return argv.map(shellQuote).join(" ");
+	} catch {}
+	return proc.args;
+}
 
 export function snapshot(): Proc[] {
 	const out = execFileSync("ps", ["-axo", "pid=,ppid=,pgid=,tpgid=,tty=,args="], { encoding: "utf8", maxBuffer: 32 << 20 });
@@ -108,9 +125,10 @@ export function foreground(tty: string, procs: Proc[], live: Map<number, LivePi>
 	const program = programName(leader.args);
 	if (SHELLS.has(program)) return { kind: "shell" };
 	const sessions = group.filter((p) => !headless(p.args));
-	if (sessions.some((p) => programName(p.args) === "pi")) return { kind: "pi-unregistered", pid: leader.pid, command: leader.args };
+	const command = commandLine(leader);
+	if (sessions.some((p) => programName(p.args) === "pi")) return { kind: "pi-unregistered", pid: leader.pid, command };
 	const native = sessions.map((p) => programName(p.args)).find((name) => name === "claude" || name === "claude.exe" || name === "codex");
-	if (native) return { kind: "agent-unregistered", agent: native === "codex" ? "codex" : "claude", command: leader.args };
-	if (program === "ssh" || program === "mosh") return { kind: "ssh", command: leader.args, pid: leader.pid };
-	return { kind: "command", command: leader.args, pid: leader.pid };
+	if (native) return { kind: "agent-unregistered", agent: native === "codex" ? "codex" : "claude", command };
+	if (program === "ssh" || program === "mosh") return { kind: "ssh", command, args: leader.args, pid: leader.pid };
+	return { kind: "command", command, pid: leader.pid };
 }

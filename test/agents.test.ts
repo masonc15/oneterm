@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 process.env.ONETERM_HOME = mkdtempSync(join(tmpdir(), "oneterm-unit-"));
-const { foreground } = await import("../src/procs.ts");
+const { foreground, commandLine } = await import("../src/procs.ts");
 const { restoreCommand, config, RESUME_PROMPT } = await import("../src/store.ts");
 const { parseSsh } = await import("../src/agents.ts");
 import type { Item } from "../src/store.ts";
@@ -52,6 +52,25 @@ test("registered foreground keeps its agent kind", () => {
 	assert.equal(foreground("/dev/ttys999", [p], new Map()).kind, "agent-unregistered");
 	assert.equal(foreground("/dev/ttys999", [{ ...p, args: "ssh devbox" }], new Map()).kind, "ssh");
 	assert.equal(config().remoteHosts[0], "devbox");
+});
+test("a stashed command keeps the quoting of its arguments", async () => {
+	const { spawn, execFileSync } = await import("node:child_process");
+	const body = "if true; then echo 'it ran'; fi";
+	const child = spawn("perl", ["-e", "sleep 30", "--", body], { stdio: "ignore" });
+	try {
+		await new Promise((r) => setTimeout(r, 200));
+		const args = execFileSync("ps", ["-o", "args=", "-p", String(child.pid)], { encoding: "utf8" }).trim();
+		assert.equal(args, `perl -e sleep 30 -- ${body}`);
+		const command = commandLine({ pid: child.pid!, args });
+		assert.equal(command, `perl -e 'sleep 30' -- 'if true; then echo '\\''it ran'\\''; fi'`);
+		// What zsh parses back out of it is the original argv.
+		const back = execFileSync("zsh", ["-fc", `print -rl -- ${command}`], { encoding: "utf8" });
+		assert.deepEqual(back.trimEnd().split("\n"), ["perl", "-e", "sleep 30", "--", body]);
+		// A reused pid running something else keeps ps's line.
+		assert.equal(commandLine({ pid: child.pid!, args: "other" }), "other");
+	} finally {
+		child.kill();
+	}
 });
 test("a headless agent run by another program is just that program", () => {
 	const tool = { pid: 200, ppid: 1, pgid: 200, tpgid: 200, tty: "ttys999", args: "bun /bin/engineering-notebook summarize --all" };

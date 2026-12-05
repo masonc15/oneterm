@@ -186,7 +186,7 @@ export function classifyTab(tab: Tab, procs: ReturnType<typeof snapshot>, live: 
 			interrupted: (a.phase !== undefined && !IDLE_PHASES.has(a.phase)) || undefined } : {};
 		if (fg.kind === "shell") tabItems.push({ ...base, kind: "shell", status: "stashed", title: displayCwd(term.cwd) });
 		else if (fg.kind === "ssh") {
-			const r = remoteAgent(fg.pid, fg.command, term.cwd, opts.probeAgeMs);
+			const r = remoteAgent(fg.pid, fg.args, term.cwd, opts.probeAgeMs);
 			if (r.skip) cantStash(r.skip, fg.command);
 			else if (r.live) {
 				const a = r.live;
