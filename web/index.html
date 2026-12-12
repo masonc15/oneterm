@@ -178,7 +178,10 @@
   .line2.cmd { font: 12.5px/1.45 var(--mono); color: var(--ink-3); }
   /* fr's summary is one written sentence, so it wraps instead of being cut off. */
   .line2.summary { white-space: normal; text-wrap: pretty; }
-  .del { grid-row: 1 / span 2; grid-column: 3; align-self: center; width: 26px; height: 26px; border-radius: 6px; color: var(--ink-3); opacity: 0; font-size: 18px; line-height: 1; }
+  .item-actions { grid-row: 1 / span 2; grid-column: 3; align-self: center; display: flex; align-items: center; gap: 8px; }
+  .btn.restore { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+  .btn.restore:hover { border-color: var(--accent); }
+  .del { width: 26px; height: 26px; border-radius: 6px; color: var(--ink-3); opacity: 0; font-size: 18px; line-height: 1; }
   li.item:hover .del, .del:focus-visible { opacity: 1; }
   @media (hover: none) { .del { opacity: 1; } }
   .mac { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; font-size: 13px; color: var(--ink-3); }
@@ -212,9 +215,12 @@
     .mac { display: flex; margin-left: 0; margin-top: 2px; }
     .shelf-meta { flex-wrap: wrap; } .shelf-meta .acts { margin-left: 0; width: 100%; }
     .shelf-meta .pick-hint { display: none; }
-    .line1 { flex-wrap: wrap; row-gap: 4px; }
-    .title { white-space: normal; }
-    .line2 { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    li.item { column-gap: 8px; padding: 9px 10px; }
+    .item-actions { grid-row: 1; }
+    .btn.restore { height: 38px; }
+    .line1 { flex-wrap: wrap; row-gap: 4px; align-self: center; }
+    .title { white-space: normal; overflow-wrap: anywhere; }
+    .line2 { grid-column: 2 / -1; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
     .line2.summary { display: block; }
   }
 </style>
@@ -245,7 +251,7 @@
   </header>
   <section class="shelf" id="shelf" aria-label="Open Ghostty tabs"></section>
   <main id="list"></main>
-  <p class="hint">Click tabs on the shelf to pick which to stash. Click a title to reopen it in Ghostty on your Mac, and it comes off this list. Click a group's heading to name it. Drag an entry to move it to another group. If the Mac's offline, your clicks wait until it's back.</p>
+  <p class="hint">Click tabs on the shelf to pick which to stash. Click Restore or the title to reopen one terminal in Ghostty on your Mac. It comes off this list. Click a group's heading to name it. Drag an entry to move it to another group. If the Mac's offline, your clicks wait until it's back.</p>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -333,10 +339,10 @@ function restoredText(r) {
 
 function itemRow(item, prev) {
   const pending = item.status === "pending" || Boolean(item.queuedAction);
+  const restore = () => act("/api/restore", { itemIds: [item.id] }, restoredText);
   const title = pending
     ? el("span", { class: "title" }, item.title)
-    : el("button", { class: "title", title: item.lastUser ? `You: ${item.lastUser}` : "Reopen in Ghostty",
-        onclick: () => act("/api/restore", { itemIds: [item.id] }, restoredText) }, item.title);
+    : el("button", { class: "title", title: item.lastUser ? `You: ${item.lastUser}` : "Reopen in Ghostty", onclick: restore }, item.title);
   const chips = [];
   if (item.queuedAction) {
     const text = item.queuedState === "running" ? "reopening" : item.queuedState === "sending" ? "sending to the Mac" : "reopens when the Mac is back";
@@ -369,8 +375,10 @@ function itemRow(item, prev) {
     el("span", { class: `kind ${item.kind}`, title: KIND_NAME[item.kind] || item.kind }, mark(item.kind)),
     el("div", { class: "line1" }, title, item.title === item.cwdShort ? null : el("span", { class: "cwd", title: item.cwd }, `${item.remote ? item.remote.host + ": " : ""}${item.cwdShort}`), chips),
     second,
-    pending ? null : el("button", { class: "del", title: "Delete without restoring", "aria-label": `Delete ${item.title}`,
-      onclick: () => act("/api/delete", { itemIds: [item.id] }, (r) => `Deleted ${item.title}${r.queued ? " (syncs when the Mac is back)" : ""}`) }, "×"),
+    pending ? null : el("div", { class: "item-actions" },
+      el("button", { class: "btn sm restore", "aria-label": `Restore ${item.title}`, onclick: restore }, "Restore"),
+      el("button", { class: "del", title: "Delete without restoring", "aria-label": `Delete ${item.title}`,
+        onclick: () => act("/api/delete", { itemIds: [item.id] }, (r) => `Deleted ${item.title}${r.queued ? " (syncs when the Mac is back)" : ""}`) }, "×")),
   );
 }
 
