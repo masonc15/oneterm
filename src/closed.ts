@@ -103,9 +103,9 @@ export function closedItems(open: OpenTabs, stash: Stash, exists: (path: string)
 	for (const item of byTerminal.values()) {
 		const key = sessionKey(item);
 		if (terminals.has(item.terminalId) || (key && sessions.has(key))) continue;
-		if (key) sessions.add(key);
 		if (item.kind === "shell" && !item.remote) continue;
 		if (agent(item) && !item.remote && !(item.sessionFile && exists(item.sessionFile))) continue;
+		if (key) sessions.add(key);
 		const { pid: _pid, identity: _identity, ...rest } = item;
 		const saved: Item = { ...rest, id: newId("i"), status: "stashed" };
 		if (item.kind === "pi" && !item.remote && item.sessionFile) Object.assign(saved, piTail(item.sessionFile));
