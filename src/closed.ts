@@ -64,6 +64,10 @@ export function checkTabs(): { open: number | null; saved: Group | null } {
 	return { open: tabs.length, saved };
 }
 
+function sessionKey(item: Item) {
+	return item.sessionId && `${item.kind}:${item.remote?.host ?? ""}:${item.sessionId}`;
+}
+
 function saveClosed(open: OpenTabs): Group | null {
 	const group = update((s) => {
 		const items = closedItems(open, s);
@@ -90,15 +94,16 @@ export function closedItems(open: OpenTabs, stash: Stash, exists: (path: string)
 		if (!byTerminal.has(key)) byTerminal.set(key, item);
 	}
 	const stashed = stash.groups.flatMap((g) => g.items);
-	const terminals = new Set(stashed.map((i) => i.terminalId));
+	const terminals = new Set(stashed.map((i) => i.terminalId).filter(Boolean));
 	// A session restored just before Ghostty quit was in two terminals; save it once.
-	const sessions = new Set(stashed.map((i) => i.sessionId).filter(Boolean));
+	const sessions = new Set(stashed.map(sessionKey));
 	const agent = (i: Item) => i.kind === "pi" || i.kind === "claude" || i.kind === "codex";
 
 	const out: Item[] = [];
 	for (const item of byTerminal.values()) {
-		if (terminals.has(item.terminalId) || (item.sessionId && sessions.has(item.sessionId))) continue;
-		if (item.sessionId) sessions.add(item.sessionId);
+		const key = sessionKey(item);
+		if (terminals.has(item.terminalId) || (key && sessions.has(key))) continue;
+		if (key) sessions.add(key);
 		if (item.kind === "shell" && !item.remote) continue;
 		if (agent(item) && !item.remote && !(item.sessionFile && exists(item.sessionFile))) continue;
 		const { pid: _pid, identity: _identity, ...rest } = item;
