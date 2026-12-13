@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 process.env.ONETERM_HOME = mkdtempSync(join(tmpdir(), "oneterm-closed-"));
-const { closedItems, piTail } = await import("../src/closed.ts");
+const { closedItems, piTail, saveClosed } = await import("../src/closed.ts");
+const { load, update } = await import("../src/store.ts");
 const { classifyTab } = await import("../src/stash.ts");
 import type { Item, Stash } from "../src/store.ts";
 import type { OpenTabs } from "../src/closed.ts";
@@ -46,11 +47,36 @@ test("the latest look wins: an agent that exited to its shell is not saved", () 
 	assert.deepEqual(closedItems(open([{ ...shell, terminalId: "T1" }], [agent]), empty, exists), []);
 });
 
-test("tabs already in the stash, or sessions saved twice, are saved once", () => {
+test("a just-stashed terminal and a pending session stay put; duplicate snapshots save once", () => {
 	const stash: Stash = { version: 1, groups: [{ id: "g", createdAt: "x", items: [{ ...agent, status: "stashed" }] }] };
 	assert.deepEqual(closedItems(open([agent]), stash, exists), []);
+	stash.groups[0].items = [agent];
 	assert.deepEqual(closedItems(open([{ ...agent, terminalId: "T7" }]), stash, exists), []);
 	assert.equal(closedItems(open([agent], [{ ...agent, terminalId: "T8" }]), empty, exists).length, 1);
+});
+
+test("a resumed pi session moves to the newest group with its latest snapshot", () => {
+	const file = join(process.env.ONETERM_HOME!, "resumed.jsonl");
+	writeFileSync(file, line("assistant", "latest reply", "stop"));
+	const old: Item = { ...agent, kind: "pi", sessionId: "s-pi", sessionFile: file, status: "stashed", interrupted: true };
+	const remote: Item = { ...old, id: "remote", terminalId: "R", remote: { host: "devbox", argv: ["devbox"], localCwd: "/work" } };
+	update((s) => {
+		s.groups = [{ id: "old", createdAt: "2026-10-20", items: [old] }, { id: "other", createdAt: "2026-10-21", items: [remote, shell] }];
+	});
+	const resumed = { ...old, id: "new", terminalId: "T7", tabKey: "tab-7", title: "Sailing" };
+	assert.equal(saveClosed(open([{ ...resumed, sessionFile: "missing" }])), null);
+	assert.equal(load().groups[0].items[0].id, old.id);
+	const saved = saveClosed(open([resumed], [{ ...resumed, terminalId: "T8" }]));
+	assert.ok(saved);
+	const groups = load().groups;
+	assert.deepEqual(groups.map((g) => g.items.map((i) => i.id)), [[remote.id, shell.id], [old.id]]);
+	const latest = groups[1].items[0];
+	assert.equal(groups[1].id, saved.id);
+	assert.equal(latest.title, "Sailing");
+	assert.equal(latest.tabKey, "tab-7");
+	assert.equal(latest.lastAssistant, "latest reply");
+	assert.equal(latest.interrupted, undefined);
+	assert.equal(saveClosed(open([resumed], [{ ...resumed, terminalId: "T8" }])), null);
 });
 
 test("other programs keep their command line", () => {

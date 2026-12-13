@@ -68,10 +68,26 @@ function sessionKey(item: Item) {
 	return item.sessionId && `${item.kind}:${item.remote?.host ?? ""}:${item.sessionId}`;
 }
 
-function saveClosed(open: OpenTabs): Group | null {
+export function saveClosed(open: OpenTabs): Group | null {
 	const group = update((s) => {
 		const items = closedItems(open, s);
 		if (!items.length) return null;
+		// Resuming outside oneterm leaves the old entry behind. Move its ID to the
+		// fresh snapshot only once we know the new terminal can be restored.
+		const resumed = new Map<string, Item>();
+		for (const item of items) {
+			const key = sessionKey(item);
+			if (key) resumed.set(key, item);
+		}
+		for (const group of s.groups) {
+			group.items = group.items.filter((old) => {
+				const key = sessionKey(old);
+				const fresh = key && resumed.get(key);
+				if (!fresh) return true;
+				fresh.id = old.id;
+				return false;
+			});
+		}
 		const g: Group = { id: newId("g"), createdAt: open.seenAt, note: CLOSED_NOTE, items };
 		s.groups.push(g);
 		return g;
@@ -83,8 +99,8 @@ function saveClosed(open: OpenTabs): Group | null {
 /**
  * What to save from a closed Ghostty's tabs: anything oneterm can bring back that
  * Ghostty can't. Local shells come back with Ghostty's own window restore; agents
- * that never wrote a session file have nothing to resume; and anything already in
- * the stash, like a tab stashed just before Ghostty quit, stays where it is.
+ * that never wrote a session file have nothing to resume. Skip the exact terminals
+ * just stashed and any sessions still being stashed, but keep resumed sessions.
  */
 export function closedItems(open: OpenTabs, stash: Stash, exists: (path: string) => boolean = existsSync): Item[] {
 	// The latest look wins; the one before only adds terminals it missed.
@@ -95,8 +111,10 @@ export function closedItems(open: OpenTabs, stash: Stash, exists: (path: string)
 	}
 	const stashed = stash.groups.flatMap((g) => g.items);
 	const terminals = new Set(stashed.map((i) => i.terminalId).filter(Boolean));
-	// A session restored just before Ghostty quit was in two terminals; save it once.
-	const sessions = new Set(stashed.map(sessionKey));
+	// A second sighting in the previous snapshot mustn't displace a just-saved tab.
+	const sessions = new Set(stashed
+		.filter((i) => i.status === "pending" || (i.terminalId && byTerminal.has(i.terminalId)))
+		.map(sessionKey));
 	const agent = (i: Item) => i.kind === "pi" || i.kind === "claude" || i.kind === "codex";
 
 	const out: Item[] = [];
