@@ -157,7 +157,11 @@ export const RESUME_PROMPT = "Continue where you left off. This session was clos
 /** The command that reopens an item. With `resume`, an agent that was stopped mid-task also gets RESUME_PROMPT. */
 export function restoreCommand(item: Item, opts: { resume?: boolean } = {}): string | undefined {
 	let command: string | undefined;
-	if (item.kind === "pi" && item.sessionFile) command = `pi --session ${shellQuote(item.sessionFile)}`;
+	if (item.kind === "pi" && item.sessionFile) {
+		// Only an actual local restore requests recovery. Previews and SSH stay manual.
+		const marker = opts.resume && !item.remote && item.sessionId ? `PI_PROCESSES_RESTORE=${shellQuote(item.sessionId)} ` : "";
+		command = `${marker}pi --session ${shellQuote(item.sessionFile)}`;
+	}
 	else if (item.kind === "claude" && item.sessionId) command = `claude --resume ${shellQuote(item.sessionId)}`;
 	else if (item.kind === "codex" && item.sessionId) command = `codex --no-daemon resume ${shellQuote(item.sessionId)}`;
 	if (command && opts.resume && item.interrupted) command += ` ${shellQuote(RESUME_PROMPT)}`;

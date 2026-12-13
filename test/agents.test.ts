@@ -19,7 +19,7 @@ test("restoring an agent that stopped mid-task tells it to continue", () => {
 	const busy = { ...item, interrupted: true };
 	assert.equal(restoreCommand(busy, { resume: true }), `claude --resume exact-id '${RESUME_PROMPT}'`);
 	assert.equal(restoreCommand({ ...busy, kind: "codex" }, { resume: true }), `codex --no-daemon resume exact-id '${RESUME_PROMPT}'`);
-	assert.equal(restoreCommand({ ...busy, kind: "pi", sessionFile: "/work/session.jsonl" }, { resume: true }), `pi --session /work/session.jsonl '${RESUME_PROMPT}'`);
+	assert.equal(restoreCommand({ ...busy, kind: "pi", sessionFile: "/work/session.jsonl" }, { resume: true }), `PI_PROCESSES_RESTORE=exact-id pi --session /work/session.jsonl '${RESUME_PROMPT}'`);
 	const remote = restoreCommand({ ...busy, remote: { host: "devbox", argv: ["-t", "devbox"], localCwd: "/tmp" } }, { resume: true });
 	assert.ok(remote?.includes("exec claude --resume exact-id ") && remote.includes("Continue where you left off."));
 	// One that had finished starts idle, and the command shown in lists stays short.
@@ -27,6 +27,15 @@ test("restoring an agent that stopped mid-task tells it to continue", () => {
 	assert.equal(restoreCommand(busy), "claude --resume exact-id");
 	assert.equal(restoreCommand({ ...busy, kind: "command", command: "npm run dev" }, { resume: true }), "npm run dev");
 });
+test("only an actual local pi restore requests process recovery, including idle sessions", () => {
+	const pi = { ...item, kind: "pi" as const, sessionFile: "/work/a b.jsonl" };
+	const plain = "pi --session '/work/a b.jsonl'";
+	assert.equal(restoreCommand(pi), plain);
+	assert.equal(restoreCommand(pi, { resume: true }), `PI_PROCESSES_RESTORE=exact-id ${plain}`);
+	assert.equal(restoreCommand({ ...pi, sessionId: undefined }, { resume: true }), plain);
+	assert.doesNotMatch(restoreCommand({ ...pi, remote: { host: "devbox", argv: ["devbox"], localCwd: "/tmp" } }, { resume: true })!, /PI_PROCESSES_RESTORE/);
+});
+
 test("the resume prompt can't be taken for the flags of a headless run", () => {
 	const flags = ["-p", "--print", "--output-format", "--headless", "app-server", "exec", "e", "resume"];
 	assert.deepEqual(RESUME_PROMPT.split(/\s+/).filter((w) => flags.includes(w)), []);
