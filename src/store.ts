@@ -152,7 +152,7 @@ export function findItem(stash: Stash, itemId: string): { group: Group; item: It
  * without being asked. It ends up in the agent's argv, where the hooks look for the
  * flags of a headless run, so it can't contain a word like "exec" or "-p".
  */
-export const RESUME_PROMPT = "Continue where you left off. This session was closed mid-task and has just been reopened, so anything that was still running then has stopped.";
+export const RESUME_PROMPT = "Continue where you left off. This session was closed mid-task. Check which processes are running and what work completed before retrying anything. Respect skipped restarts and ask before repeating one-off or remote work.";
 
 /** The command that reopens an item. With `resume`, an agent that was stopped mid-task also gets RESUME_PROMPT. */
 export function restoreCommand(item: Item, opts: { resume?: boolean } = {}): string | undefined {
