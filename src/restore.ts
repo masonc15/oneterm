@@ -80,7 +80,9 @@ export function restore(itemIds: string[], open = openTabs): RestoreResult {
 		return launch;
 	})));
 
-	const deadline = Date.now() + 10_000;
+	// Several shells starting together can delay the shortcut's first SSH check.
+	// Keep one bounded wait for the entire batch, not one per terminal.
+	const deadline = Date.now() + 25_000;
 	const restored = tabs.flat().filter((item) => {
 		if (!item.phrixus || confirmed(item.phrixus, links.get(item)!, deadline)) return true;
 		result.unavailable.push(item.title);
