@@ -12,6 +12,7 @@ import { move, remove, rename, restore } from "./restore.ts";
 import { notify, startNudge } from "./nudge.ts";
 import { countTabs, stash } from "./stash.ts";
 import { backupStash, displayCwd, HOME, load, readJson, restoreCommand } from "./store.ts";
+import { SessionMonitor } from "./phrixus.ts";
 
 interface HubConfig {
 	url: string;
@@ -47,9 +48,11 @@ function log(message: string) {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The stash as the page shows it: newest group first, with fr's titles, display paths, and restore commands. */
-export function pageGroups() {
+export function pageGroups(monitor?: SessionMonitor) {
 	const groups = [...load().groups].reverse();
-	const titled = withFrInfo(groups.flatMap((g) => g.items));
+	const items = groups.flatMap((g) => g.items);
+	if (monitor) void monitor.refresh(items.flatMap((i) => i.phrixus ? [i.phrixus] : []));
+	const titled = withFrInfo(items);
 	let at = 0;
 	return groups.map((g) => ({
 		id: g.id, createdAt: g.createdAt, name: g.name, note: g.note,
@@ -59,7 +62,8 @@ export function pageGroups() {
 			return {
 				id: i.id, kind: i.kind, status: i.status, tabKey: i.splitId, cwd: i.cwd, cwdShort: displayCwd(i.cwd),
 				remote: i.remote && { host: i.remote.host },
-				title: generic ? (i.kind === "ssh" ? "SSH" : "Command") : i.title,
+				title: generic ? (i.kind === "ssh" ? "SSH" : "Command") : i.phrixus ? `phrixus ${i.phrixus.name}` : i.title,
+				...(i.phrixus && { live: monitor?.status(i.phrixus) }),
 				...(!generic && { summary: i.summary, lastUser: i.lastUser, lastAssistant: i.lastAssistant,
 					interrupted: i.interrupted, restoreCommand: restoreCommand(i) ?? null }),
 			};
@@ -111,6 +115,7 @@ export async function processBatch(actions: Action[], handled: Map<string, { res
 export async function agent() {
 	try { backupStash(); }
 	catch (err) { log(`backup failed: ${(err as Error).message}`); }
+	const monitor = new SessionMonitor();
 	const config = hubConfig();
 	watchGhostty(config?.url ?? null);
 	if (!config) {
@@ -139,7 +144,7 @@ export async function agent() {
 	let pushed = "";
 	let pushedAt = 0;
 	const pushIfChanged = async () => {
-		const body = JSON.stringify({ groups: pageGroups() });
+		const body = JSON.stringify({ groups: pageGroups(monitor) });
 		if (body === pushed && Date.now() - pushedAt < HEARTBEAT_MS) return;
 		await call("/api/agent/state", { method: "POST", body });
 		pushed = body;
@@ -187,7 +192,7 @@ export async function agent() {
 			const batch = (await call(`/api/agent/next?wait=25&got=${got}`, {}, 40_000)) as { actions: Action[]; at?: number };
 			for (const [id, h] of handled) if (Date.now() - h.at > HANDLED_MS) handled.delete(id);
 			await processBatch(batch.actions, handled, run, (actionId, result) =>
-				call("/api/agent/done", { method: "POST", body: JSON.stringify({ actionId, result, groups: pageGroups() }) }));
+				call("/api/agent/done", { method: "POST", body: JSON.stringify({ actionId, result, groups: pageGroups(monitor) }) }));
 			if (typeof batch.at === "number") got = batch.at;
 			failures = 0;
 		} catch (err) {

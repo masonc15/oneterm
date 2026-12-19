@@ -74,6 +74,8 @@
   ul.items.drop-end:empty, section.group.drop-target ul.items { outline: 2px dashed var(--accent); outline-offset: 2px; }
   body.drag-active button.title { pointer-events: none; }
 
+  .chip.ready { color: #236936; background: #e4f3e8; }
+  .chip.unknown { background: #eef0f3; color: var(--ink-2); }
   .group { margin-top: 30px; }
   .group-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 0 2px 8px; }
   /* A group's name is edited right in the heading: no box, nothing moves. */
@@ -341,6 +343,19 @@ function restoredText(r) {
   return parts.join(" · ") || "Nothing to restore";
 }
 
+const LIVE = {
+  detached: ["ready", "Running · detached", "The original session is running without a client. Restore to reattach."],
+  attached: ["warn", "Attached", "Another client is connected. Detach it before restoring here."],
+  gone: ["warn", "Session gone", "The original session ended or its name was reused. Restore won't create a replacement."],
+  unknown: ["unknown", "Not verified", "No recent check from the Mac. Restore checks again before connecting."],
+};
+
+function liveChip(live) {
+  const fresh = macOnline && Date.now() - live.checkedAt < 60_000;
+  const [style, text, title] = fresh && Object.hasOwn(LIVE, live.state) ? LIVE[live.state] : LIVE.unknown;
+  return el("span", { class: `chip ${style}`, title, "data-live-check": live.checkedAt }, text);
+}
+
 function itemRow(item, prev) {
   const pending = item.status === "pending" || Boolean(item.queuedAction);
   const restore = () => act("/api/restore", { itemIds: [item.id] }, restoredText);
@@ -356,6 +371,7 @@ function itemRow(item, prev) {
     chips.push(el("span", { class: "chip queued" }, text, cancel));
   }
   else if (pending) chips.push(el("span", { class: "chip wait" }, "finishing current step"));
+  else if (item.live) chips.push(liveChip(item.live));
   else if (item.interrupted) chips.push(el("span", { class: "chip warn", title: "The agent stopped mid-task. Restoring it tells the agent to carry on." }, "stopped mid-task"));
   const said = item.lastAssistant || (item.lastUser ? `You: ${item.lastUser}` : "");
   // fr's summary says where the session stands; the agent's last words are on hover.
@@ -754,7 +770,13 @@ async function refresh(force) {
     render(JSON.parse(text));
     try { localStorage.setItem(SAVED, JSON.stringify({ text, knownTabs })); } catch {}
   } catch {
+    lastJson = "";
     document.getElementById("total").textContent = "Can't reach the oneterm hub";
+  } finally {
+    // A cached reply, unreachable hub or sleeping tab must not imply current status.
+    for (const chip of list.querySelectorAll("[data-live-check]:not(.unknown)")) {
+      if (Date.now() - Number(chip.dataset.liveCheck) >= 60_000) chip.replaceWith(liveChip({ state: "unknown" }));
+    }
   }
 }
 
@@ -779,7 +801,9 @@ try {
   const saved = JSON.parse(localStorage.getItem(SAVED) || "null");
   if (saved) {
     knownTabs = saved.knownTabs;
-    render(JSON.parse(saved.text));
+    const cached = JSON.parse(saved.text);
+    for (const g of cached.groups) for (const i of g.items) if (i.live) i.live.state = "unknown";
+    render(cached);
     drawn = true;
   }
 } catch {}

@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,6 +11,72 @@ import { config, HOME, readJson, validPhrixusName as validName, writeAtomic, typ
 const DIR = join(HOME, "phrixus");
 interface Status { identity: string; clients: number; cwd: string; keep: boolean; detached?: string }
 interface Registration extends Session { shell: number; cwd: string }
+
+export type LiveState = "detached" | "attached" | "gone" | "unknown";
+const ssh = promisify(execFile);
+
+// Read the built-in fields only, never a similarly named user label. An
+// unrecognized listing is a failed check, not evidence the servers are gone.
+export function parseListing(list: string) {
+	const servers = new Map<string, { identity: string; attached: boolean }>();
+	for (const line of list.trim().split("\n")) {
+		if (!line) continue;
+		const fields = new Map<string, string>();
+		for (const part of line.trim().split("\t")) {
+			const [key, value] = part.split("=", 2);
+			if (!fields.has(key)) fields.set(key, value);
+		}
+		const name = fields.get("name");
+		const identity = `${fields.get("pid")}-${fields.get("created")}`;
+		const clients = fields.get("clients");
+		if (!name || servers.has(name) || !/^\d+-\d+$/.test(identity) || !clients || !/^\d+$/.test(clients))
+			throw Error("unexpected zmx listing");
+		servers.set(name, { identity, attached: Number(clients) > 0 });
+	}
+	return servers;
+}
+
+/** One asynchronous read per interval, regardless of the number of saved sessions.
+ * This is only a display hint. Restore still checks the original server twice. */
+export class SessionMonitor {
+	private servers?: ReturnType<typeof parseListing>;
+	private checkedAt = 0;
+	private retryAt = 0;
+	private checking = false;
+	private selection = "";
+
+	async refresh(sessions: Session[]) {
+		const selection = sessions.map((s) => s.link).sort().join(",");
+		if (selection !== this.selection) {
+			this.selection = selection;
+			this.servers = undefined;
+			this.checkedAt = this.retryAt = 0;
+		}
+		if (!selection || this.checking || Date.now() < this.retryAt) return;
+		const first = !this.checkedAt;
+		this.checking = true;
+		try {
+			if (!config().remoteHosts.includes("phrixus")) throw Error("host disabled");
+			const { stdout } = await ssh("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "phrixus", "zmx list"], { timeout: 8000 });
+			if (this.selection === selection) this.servers = parseListing(stdout);
+		} catch { this.servers = undefined; }
+		finally {
+			if (this.selection === selection) {
+				this.checkedAt = Date.now();
+				// The first check can race the closing tab's SSH disconnect.
+				const disconnecting = first && sessions.some((s) => this.status(s).state === "attached");
+				this.retryAt = this.checkedAt + (disconnecting ? 3000 : 30_000);
+			}
+			this.checking = false;
+		}
+	}
+
+	status(session: Session): { state: LiveState; checkedAt: number } {
+		const row = this.servers?.get(session.name);
+		const state = !this.servers ? "unknown" : row?.identity !== session.identity ? "gone" : row.attached ? "attached" : "detached";
+		return { state, checkedAt: this.checkedAt };
+	}
+}
 
 function control(action: "status" | "stash" | "close" | "crash", name: string, session?: Session): Status | null {
 	if (!config().remoteHosts.includes("phrixus") || !validName(name)) return null;

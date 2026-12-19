@@ -16,7 +16,7 @@ const { saveClosed } = await import("../src/closed.ts");
 const { spec, restore } = await import("../src/restore.ts");
 const { load } = await import("../src/store.ts");
 const { pageGroups } = await import("../src/agent.ts");
-const { confirmed, disarm, protectSession } = await import("../src/phrixus.ts");
+const { confirmed, disarm, protectSession, SessionMonitor } = await import("../src/phrixus.ts");
 
 const session = { name: "1", identity: "101-300", link: "B8888888-FFFF-4000-8000-000000000001" };
 const reg = { ...session, shell: 41, cwd: "/work" };
@@ -29,6 +29,35 @@ function classify(link: string, ppid = 41) {
 function reply(identity: string, clients: number, keep = true) {
 	writeFileSync(join(home, "ssh"), `#!/bin/sh\necho '${JSON.stringify({ identity, clients, cwd: "/work", keep, detached: session.link })}'\n`, { mode: 0o700 });
 }
+
+test("one read-only listing checks every saved server without exposing its labels", async () => {
+	const { readFileSync } = await import("node:fs");
+	const calls = join(home, "calls");
+	const two = { ...session, name: "two", identity: "202-400", link: session.link.replace(/1$/, "2") };
+	const both = [session, two];
+	writeFileSync(join(home, "ssh"), `#!/bin/sh
+echo "$*" >> ${JSON.stringify(calls)}
+echo '  name=1\tpid=101\tcreated=300\tclients=0\tcwd=private\tclients=1'
+echo '  name=two\tpid=202\tcreated=400\tclients=2'
+`, { mode: 0o700 });
+	const monitor = new SessionMonitor();
+	await monitor.refresh([]);
+	assert.equal(monitor.status(session).state, "unknown");
+	await Promise.all([monitor.refresh(both), monitor.refresh(both)]);
+	await monitor.refresh([two, session]);
+	assert.equal(monitor.status(session).state, "detached");
+	assert.equal(monitor.status(two).state, "attached");
+	assert.equal(monitor.status({ ...session, identity: "101-301" }).state, "gone");
+	assert.equal(monitor.status({ ...two, name: "missing" }).state, "gone");
+	assert.match(readFileSync(calls, "utf8"), /^[^\n]+ phrixus zmx list\n$/);
+	assert.doesNotMatch(JSON.stringify(monitor.status(session)), /private|101-300|B8888888/);
+	for (const [script, state] of [["exit 1", "unknown"], ["echo nonsense", "unknown"], ["exit 0", "gone"]]) {
+		writeFileSync(join(home, "ssh"), `#!/bin/sh\n${script}\n`);
+		const check = new SessionMonitor();
+		await check.refresh(both);
+		assert.equal(check.status(session).state, state);
+	}
+});
 
 test("shortcut registrations belong to one shell and login, even under --force", () => {
 	assert.ok(classify(session.link).skip);

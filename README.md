@@ -97,6 +97,8 @@ To reopen a missing local agent session, run `ONETERM_HOME="$scratch" oneterm re
 
 `phrixus` and `phrixus NAME` in Ghostty use autossh and zmx. Unlike plain SSH, stashing detaches the live session. Jobs keep running, and restore reattaches with the existing scrollback and keychain access. No agent is stopped or sent a prompt. If the server is unreachable, already attached, or the name now belongs to another session, the entry stays in the stash.
 
+While you have saved shortcuts, the Mac checks them together about every 30 seconds. “Running · detached” means the original server has no client. “Attached” means someone is connected. “Session gone” means the original server no longer exists, even if the name is back in use. “Not verified” means there's no recent answer. Restore always checks again.
+
 Closing a tab normally still ends its session. A stash or detected Ghostty crash sets `keep=1` so the remote cleanup job leaves it alone. Deleting the stash entry doesn't kill the remote work. Use `phrixus ls` to see sessions and `phrixus kill NAME` to end one.
 
 This integration is specific to the existing `phrixus` shell function and `/usr/local/sbin/phx-shell` on that Mac. Install `support/phrixus.py` as `~/.oneterm/phrixus.py` there, add `phrixus` to `remoteHosts` here, and have the shortcut source `support/phrixus.zsh` and call `oneterm_phrixus "$name"` instead of starting its usual tab watcher in Ghostty. Use a fresh shell after setup. Older shortcut tabs are left open.
