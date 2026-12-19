@@ -37,6 +37,8 @@ export interface Item {
 	identity?: string;
 	remote?: { host: string; argv: string[]; localCwd: string };
 	terminalId?: string;
+	/** Identifies the private local output file for this SSH login, never the text. */
+	scrollbackId?: string;
 }
 
 export interface Group {

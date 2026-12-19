@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { instance, listTabs } from "./ghostty.ts";
 import { livePis, snapshot } from "./procs.ts";
 import { classifyTab } from "./stash.ts";
+import { pruneTails } from "./scrollback.ts";
 import { type Group, HOME, type Item, logHistory, newId, readJson, type Stash, update, writeAtomic } from "./store.ts";
 
 const OPEN_FILE = join(HOME, "open.json");
@@ -46,7 +47,10 @@ export function checkTabs(): { open: number | null; saved: Group | null } {
 		saved = saveClosed(last);
 		rmSync(OPEN_FILE, { force: true });
 	}
-	if (!ghostty) return { open: 0, saved };
+	if (!ghostty) {
+		pruneTails([]);
+		return { open: 0, saved };
+	}
 
 	let tabs: ReturnType<typeof listTabs>;
 	try {
@@ -61,6 +65,7 @@ export function checkTabs(): { open: number | null; saved: Group | null } {
 	const items = tabs.flatMap((tab) => classifyTab(tab, procs, live, { record: true, probeAgeMs: PROBE_AGE_MS }).tabItems);
 	const open: OpenTabs = { ghostty, seenAt: new Date().toISOString(), items, previous: last?.ghostty === ghostty ? last.items : [] };
 	writeAtomic(OPEN_FILE, `${JSON.stringify(open)}\n`);
+	pruneTails([...open.items, ...open.previous]);
 	return { open: tabs.length, saved };
 }
 

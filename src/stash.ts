@@ -195,7 +195,7 @@ export function classifyTab(tab: Tab, procs: ReturnType<typeof snapshot>, live: 
 					title: a.name ?? `${a.kind} on ${r.remote.host}: ${a.cwd}`, name: a.name ?? undefined,
 					sessionId: a.sessionId, sessionFile: a.sessionFile ?? undefined, pid: a.pid, identity: a.identity, remote: r.remote, ...seen(a) });
 			} else if (r.cwd) tabItems.push({ ...base, kind: "shell", status: "stashed", cwd: r.cwd,
-				title: `${r.remote.host}: ${r.cwd}`, remote: r.remote });
+				title: `${r.remote.host}: ${r.cwd}`, remote: r.remote, scrollbackId: fg.scrollbackId });
 			else cantStash("SSH helper returned no terminal", fg.command);
 		}
 		else if (fg.kind === "pi" || fg.kind === "claude" || fg.kind === "codex") {

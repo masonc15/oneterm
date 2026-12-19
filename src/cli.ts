@@ -141,6 +141,11 @@ async function main() {
 			for (const [reason, count] of reasons) parts.push(`kept ${count} open: ${reason}`);
 			return console.log(parts.join(" · "));
 		}
+		case "_ssh": {
+			const { runSsh } = await import("./scrollback.ts");
+			process.exitCode = await runSsh(args.shift()!, args);
+			return;
+		}
 		case "_reap":
 			return reap(args[0], Number(args[1]));
 		case "restore": {

@@ -53,7 +53,9 @@ function pageGroups() {
 	let at = 0;
 	return groups.map((g) => ({
 		...g,
-		items: titled.slice(at, (at += g.items.length)).map((i) => ({ ...i, cwdShort: displayCwd(i.cwd), restoreCommand: restoreCommand(i) ?? null })),
+		items: titled.slice(at, (at += g.items.length)).map(({ scrollbackId: _local, ...i }) => ({
+			...i, cwdShort: displayCwd(i.cwd), restoreCommand: restoreCommand(i) ?? null,
+		})),
 	}));
 }
 

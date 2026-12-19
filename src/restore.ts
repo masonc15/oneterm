@@ -3,17 +3,22 @@ import { homedir } from "node:os";
 import { type OpenSpec, openTabs } from "./ghostty.ts";
 import { type Item, load, logHistory, restoreCommand, update } from "./store.ts";
 import { agentFileExists } from "./agents.ts";
+import { forgetTail, keepForRestore, validKey } from "./scrollback.ts";
 
 export interface RestoreResult {
 	restored: string[];
 	missing: string[];
 }
 
-function spec(item: Item): OpenSpec {
+export function spec(item: Item): OpenSpec {
 	const localCwd = item.remote?.localCwd ?? item.cwd;
 	const cwd = existsSync(localCwd) ? localCwd : homedir();
 	const cmd = restoreCommand(item, { resume: true });
 	if (!cmd) return { cwd };
+	// Give the local ssh function only a validated identifier, never terminal text.
+	if (item.kind === "shell" && item.remote && validKey(item.scrollbackId)) {
+		return { cwd, input: `ONETERM_SCROLLBACK=${item.scrollbackId} ${cmd}\n` };
+	}
 	// Forced generic commands are typed but not run; agents and SSH resume normally.
 	return { cwd, input: item.kind === "command" ? cmd : `${cmd}\n` };
 }
@@ -35,6 +40,7 @@ export function restore(itemIds: string[]): RestoreResult {
 		byTab.set(item.tabKey, [...(byTab.get(item.tabKey) ?? []), item]);
 	}
 	const tabs = [...byTab.values()];
+	for (const item of tabs.flat()) if (item.scrollbackId) keepForRestore(item.scrollbackId);
 	openTabs(tabs.map((items) => items.map(spec)));
 
 	const done = new Set(tabs.flat().map((i) => i.id));
@@ -48,17 +54,18 @@ export function restore(itemIds: string[]): RestoreResult {
 
 export function remove(itemIds: string[]): number {
 	const want = new Set(itemIds);
-	return update((s) => {
-		let n = 0;
+	const deleted: Item[] = [];
+	update((s) => {
 		for (const g of s.groups) {
 			const removed = g.items.filter((i) => want.has(i.id) && i.status === "stashed");
 			if (!removed.length) continue;
 			logHistory("delete", removed);
-			n += removed.length;
+			deleted.push(...removed);
 			g.items = g.items.filter((i) => !removed.includes(i));
 		}
-		return n;
 	});
+	for (const item of deleted) forgetTail(item.scrollbackId);
+	return deleted.length;
 }
 
 /**

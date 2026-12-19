@@ -66,6 +66,17 @@ The hook installer adds the [Claude Code hooks](https://code.claude.com/docs/en/
 
 For remote sessions, copy `support/agents.py` to `~/.oneterm/agents.py` on the server and run it there with `--install`. Then add the host to `remoteHosts` in `~/.oneterm/config.json` on your Mac. For pi on the server, also copy `extension/oneterm.ts` to `~/.pi/agent/extensions/` there. The server can run Linux or macOS. Right now oneterm only matches plain `ssh [-t] [-p PORT] [-l USER] [-i KEY] HOST` connections, and each login needs its own connection, so turn off `ControlMaster` for that host. If you want to keep it for scripts, `Match originalhost HOST exec "test -t 2"` with `ControlPath none` turns it off only for logins at a terminal.
 
+To keep some scrollback for interactive SSH shells, add this to your Mac's `~/.zshrc` after setting up `remoteHosts`. Replace `nuada` with your SSH alias. If you already have an `ssh()` function, keep it and replace just its `command ssh "$@"` call with `oneterm_ssh nuada "$@"` after sourcing the helper.
+
+```zsh
+source ~/workspace/oneterm/support/ssh.zsh
+ssh() { oneterm_ssh nuada "$@"; }
+```
+
+In a new Ghostty tab, `ssh nuada` now keeps the last 200 lines of output (up to 64 KiB). When you restore a shell from a stash or after Ghostty quits, oneterm prints that text above the new SSH prompt. It doesn't run the old commands or keep the old shell alive. This is plain text, not an exact screen image. Full-screen programs that use the alternate screen are skipped. Other hosts, piped commands and one-off commands like `ssh nuada uptime` bypass the recorder.
+
+Printed secrets can be in that text. It's kept in owner-only files under `~/.oneterm/scrollback/`, not in the hub, history or restore command. Deleting a stashed shell removes its file. The Mac agent cleans up unreferenced files once they're at least an hour old. Older tabs without a recording reconnect as before.
+
 The hub is optional. Without `~/.oneterm/hub.json`, the LaunchAgent still saves tabs when Ghostty closes and still nudges, and you use the CLI instead of the page. The hub runs in Docker, and `./deploy-hub.sh HOST` copies it to your server over ssh and starts it. Make a random token and put it in `~/.oneterm/hub.json` on your Mac as `{"url": "...", "token": "..."}`. On the server, `~/docker/oneterm/.env` needs that same token as `ONETERM_TOKEN`, plus `ONETERM_HOSTS`, which lists every `host:port` you'll open the page with, separated by commas.
 
 The page itself has no login. Anyone who can reach the hub can see your stash and stash or reopen your tabs, so only run it somewhere private, like your LAN or a [Tailscale](https://tailscale.com) network. Don't put it on the public internet.

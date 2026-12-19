@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { validKey } from "./scrollback.ts";
 import { LIVE_DIR, readJson, shellQuote } from "./store.ts";
 import { nativeAgents } from "./agents.ts";
 
@@ -36,10 +38,11 @@ export type Foreground =
 	| { kind: "pi-unregistered"; pid: number; command: string }
 	| { kind: "agent-unregistered"; agent: "claude" | "codex"; command: string }
 	/** `command` is quoted to type back in; `args` is ps's flat line, which parseSsh reads. */
-	| { kind: "ssh"; command: string; args: string; pid: number }
+	| { kind: "ssh"; command: string; args: string; pid: number; scrollbackId?: string }
 	| { kind: "command"; command: string; pid: number };
 
 const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu", "login"]);
+const SSH_WRAPPER = ` --no-warnings ${fileURLToPath(new URL("./cli.ts", import.meta.url))} _ssh `;
 const ARGV_SCRIPT = new URL("../support/argv.py", import.meta.url).pathname;
 
 /**
@@ -123,6 +126,13 @@ export function foreground(tty: string, procs: Proc[], live: Map<number, LivePi>
 
 	const leader = group.find((p) => p.pid === tpgid) ?? group[0];
 	const program = programName(leader.args);
+	// The recorder leads the foreground group, but only the actual ssh child
+	// owns the connection. Never guess from another process on the same tty.
+	if (program === "node" && leader.args.includes(SSH_WRAPPER)) {
+		const key = leader.args.split(SSH_WRAPPER)[1].split(" ")[0];
+		const ssh = group.find((p) => p.ppid === leader.pid && programName(p.args) === "ssh");
+		if (ssh && validKey(key)) return { kind: "ssh", pid: ssh.pid, args: ssh.args, command: commandLine(ssh), scrollbackId: key };
+	}
 	if (SHELLS.has(program)) return { kind: "shell" };
 	const sessions = group.filter((p) => !headless(p.args));
 	const command = commandLine(leader);
