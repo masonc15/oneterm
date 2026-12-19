@@ -47,15 +47,23 @@ function log(message: string) {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The stash as the page shows it: newest group first, with fr's titles, display paths, and restore commands. */
-function pageGroups() {
+export function pageGroups() {
 	const groups = [...load().groups].reverse();
 	const titled = withFrInfo(groups.flatMap((g) => g.items));
 	let at = 0;
 	return groups.map((g) => ({
-		...g,
-		items: titled.slice(at, (at += g.items.length)).map(({ scrollbackId: _local, ...i }) => ({
-			...i, cwdShort: displayCwd(i.cwd), restoreCommand: restoreCommand(i) ?? null,
-		})),
+		id: g.id, createdAt: g.createdAt, name: g.name, note: g.note,
+		items: titled.slice(at, (at += g.items.length)).map((i) => {
+			// A terminal title can itself be the entire command line.
+			const generic = i.kind === "command" || i.kind === "ssh";
+			return {
+				id: i.id, kind: i.kind, status: i.status, tabKey: i.splitId, cwd: i.cwd, cwdShort: displayCwd(i.cwd),
+				remote: i.remote && { host: i.remote.host },
+				title: generic ? (i.kind === "ssh" ? "SSH" : "Command") : i.title,
+				...(!generic && { summary: i.summary, lastUser: i.lastUser, lastAssistant: i.lastAssistant,
+					interrupted: i.interrupted, restoreCommand: restoreCommand(i) ?? null }),
+			};
+		}),
 	}));
 }
 

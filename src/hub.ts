@@ -94,6 +94,7 @@ interface HubState {
 let state: HubState = { groups: [], syncedAt: null, agentSeenAt: null, actions: [] };
 try {
 	state = { ...state, ...JSON.parse(readFileSync(STATE_FILE, "utf8")) };
+	state.groups = publicGroups(state.groups);
 } catch {}
 
 function save() {
@@ -239,9 +240,18 @@ function agentAuthorized(req: IncomingMessage) {
 	return TOKEN.length > 0 && given.length === want.length && timingSafeEqual(given, want);
 }
 
+// Old agents and snapshots may still include full command lines and terminal titles.
+function publicGroups(groups: Group[]) {
+	return groups.map((g) => ({ ...g, items: g.items.map((i) => {
+		if (i.kind !== "command" && i.kind !== "ssh") return i;
+		return { id: i.id, status: i.status, kind: i.kind, tabKey: i.tabKey, cwd: i.cwd, cwdShort: i.cwdShort,
+			title: i.kind === "ssh" ? "SSH" : "Command" };
+	}) }));
+}
+
 function setGroups(groups: unknown) {
 	if (!Array.isArray(groups)) return;
-	state.groups = groups as Group[];
+	state.groups = publicGroups(groups as Group[]);
 	state.syncedAt = Date.now();
 }
 

@@ -274,7 +274,9 @@ function mark(kind) {
 const list = document.getElementById("list");
 let lastJson = "";
 /** Where the page keeps the last state it saw, to draw it at once on the next load. */
-const SAVED = "oneterm-state";
+// Discard snapshots cached before generic command arguments stayed on the Mac.
+try { localStorage.removeItem("oneterm-state"); } catch {}
+const SAVED = "oneterm-state-v2";
 /** The last tab count, kept for a while: the hub has none until the Mac recounts, which
  * takes a moment after the page loads, and the buttons shouldn't blank meanwhile. */
 let knownTabs = null;

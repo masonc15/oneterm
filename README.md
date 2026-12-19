@@ -81,6 +81,8 @@ Printed secrets can be in that text. It's kept in owner-only files under `~/.one
 
 The hub is optional. Without `~/.oneterm/hub.json`, the LaunchAgent still saves tabs when Ghostty closes and still nudges, and you use the CLI instead of the page. The hub runs in Docker, and `./deploy-hub.sh HOST` copies it to your server over ssh and starts it. Make a random token and put it in `~/.oneterm/hub.json` on your Mac as `{"url": "...", "token": "..."}`. On the server, `~/docker/oneterm/.env` needs that same token as `ONETERM_TOKEN`, plus `ONETERM_HOSTS`, which lists every `host:port` you'll open the page with, separated by commas.
 
+Saved command lines stay on your Mac. The page shows a generic label for those entries, but it still shows agent titles, summaries, and message excerpts.
+
 The page itself has no login. Anyone who can reach the hub can see your stash and stash or reopen your tabs, so only run it somewhere private, like your LAN or a [Tailscale](https://tailscale.com) network. Don't put it on the public internet.
 
 Agents you started before setting this up won't have the hooks yet, so restart them, or run `/reload-all` in pi.

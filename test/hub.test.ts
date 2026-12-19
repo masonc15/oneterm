@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:net";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -52,6 +53,31 @@ async function page(path: string, body?: unknown) {
 
 const item = async () => (await page("/api/state")).groups[0].items[0];
 const restores = (batch: any) => batch.actions.filter((a: any) => a.type === "restore");
+
+test("malformed request targets return a client error and leave the hub alive", async () => {
+	const status = await new Promise((resolve, reject) => {
+		request(base, { path: "//[" }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject).end();
+	});
+	assert.equal(status, 400);
+	assert.deepEqual(await page("/healthz"), { ok: true });
+});
+
+test("offline bulk actions follow the displayed groups and legacy commands are redacted", async () => {
+	const entry = (id: string) => ({ id, status: "stashed", kind: "command", command: "SECRET", restoreCommand: "SECRET", title: "SECRET" });
+	await agent("/api/agent/state", 0, { groups: [
+		{ id: "A", items: [entry("i1"), entry("i2")] }, { id: "B", items: [entry("i3")] },
+	] });
+	await page("/api/move", { itemIds: ["i1"], groupId: "B" });
+	assert.doesNotMatch(JSON.stringify(await page("/api/state")), /SECRET/);
+	assert.equal((await page("/api/delete", { groupId: "A" })).deleted, 1);
+	const restore = await page("/api/restore", { groupId: "B" });
+	assert.equal(restore.count, 2);
+	const cancel = await page("/api/restore", { itemIds: ["cancel"] });
+	assert.equal((await page("/api/cancel", { actionId: cancel.actionId })).cancelled, 1);
+	const { actions } = (await agent("/api/agent/next?got=0", 0)).body;
+	assert.deepEqual(actions.map((a: any) => [a.type, a.itemIds]), [["move", ["i1"]], ["delete", ["i2"]], ["restore", ["i3", "i1"]]]);
+	for (const a of actions) await agent("/api/agent/done", 0, { actionId: a.id, result: {} });
+});
 
 test("a lost restore is shown truthfully, resent at once, and kept once the Mac has it", async () => {
 	// The Mac's requests arrive but it never hears back: that isn't online.
