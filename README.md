@@ -48,6 +48,8 @@ In pi, `/oneterm all`, `/oneterm others`, and `/oneterm this` do the same thing.
 
 There's also a [OneTab](https://www.one-tab.com)-style web page. A small hub on an always-on server serves it, so you can get to it from your phone or while your Mac is asleep. Click "Restore" next to a terminal or click its title to reopen just that one. "Restore all" reopens the whole group. You can also drag terminals between groups or delete them. Click a group's heading to give it a name, then press Enter. Under the header, a shelf mirrors Ghostty's tab bar, with a line where your tab limit is. Point at a tab to see fr's summary of it. Click tabs to pick which to stash, or use "Stash all". A green dot means an agent in that tab is mid-step, and stashing it waits for the step to finish. If the Mac is offline, the hub holds onto your clicks and sends them once it's back. The hub only ever sends the Mac item IDs and group names, so nothing typed into the page can make your Mac run a command.
 
+Search checks group names, notes, titles, folders, hosts, summaries and message excerpts, including older groups. Combine it with the type menu to narrow the list. While filtering, “Restore matches” and “Delete matches” only affect the visible matches in that group. The shelf still shows all open tabs. Search terms stay in the browser.
+
 Once you have more than 6 tabs open, you'll get a notification with a "Stash all tabs" button. You can change the limit with `tabCap` in `~/.oneterm/config.json`, or set it to 0 to turn the notification off. `nudgeRepeatMinutes` controls how often it reminds you.
 
 ## Setup
@@ -117,4 +119,4 @@ Agents you started before setting this up won't have the hooks yet, so restart t
 
 `src/` has the CLI, the Mac agent, and the hub. `support/agents.py` is the hook handler, and it's also the helper that runs on SSH hosts. `extension/` is the pi extension, and `web/` is the page. State lives in `~/.oneterm`, or `$ONETERM_HOME` if you set it. `stash.json` is the list, `open.json` is the agent's record of what's running in Ghostty right now, and `history.jsonl` logs every stash, restore, and delete.
 
-Run `npm test` for the tests. For live testing, point `ONETERM_HOME` at a scratch directory and pass `--tabs` with the IDs of throwaway tabs, so you don't stash your real ones.
+Run `npm test` for the tests. With Playwright and Chromium available, `uv run --with playwright python test/page.py` checks the page against an isolated fixture. For live testing, point `ONETERM_HOME` at a scratch directory and pass `--tabs` with the IDs of throwaway tabs, so you don't stash your real ones.

@@ -74,6 +74,11 @@
   ul.items.drop-end:empty, section.group.drop-target ul.items { outline: 2px dashed var(--accent); outline-offset: 2px; }
   body.drag-active button.title { pointer-events: none; }
 
+  .filters { display: flex; align-items: center; gap: 10px; margin: 26px 0 -8px; flex-wrap: wrap; }
+  .filters[hidden] { display: none; }
+  .filters input, .filters select { min-width: 0; height: 36px; padding: 0 10px; font: 14px var(--sans); color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 7px; }
+  .filters input { flex: 1 1 160px; }
+  .filters output { color: var(--ink-2); font-size: 13.5px; }
   .chip.ready { color: #236936; background: #e4f3e8; }
   .chip.unknown { background: #eef0f3; color: var(--ink-2); }
   .group { margin-top: 30px; }
@@ -213,6 +218,9 @@
   @media (min-width: 641px) { html { zoom: 0.9; } }
   @media (max-width: 640px) {
     .wrap { padding: 0 16px 64px; }
+    .filters input, .filters select { font-size: 16px; height: 40px; }
+    .filters input { flex-basis: 100%; }
+    .filters output { margin-left: auto; }
     .cwd { display: none; }
     .mac { display: flex; margin-left: 0; margin-top: 2px; }
     .shelf-meta { flex-wrap: wrap; } .shelf-meta .acts { margin-left: 0; width: 100%; }
@@ -252,6 +260,15 @@
     </div>
   </header>
   <section class="shelf" id="shelf" aria-label="Open Ghostty tabs"></section>
+  <div role="search" class="filters" id="filters" hidden>
+    <input id="search" type="search" aria-label="Search stash" placeholder="Search titles, folders, hosts or messages" autocomplete="off" aria-controls="list">
+    <select id="kind" aria-label="Terminal type" aria-controls="list">
+      <option value="">All types</option><option value="pi">pi</option><option value="claude">Claude Code</option><option value="codex">Codex</option>
+      <option value="shell">Shell</option><option value="ssh">SSH</option><option value="live">Live phrixus</option><option value="command">Command</option>
+    </select>
+    <output id="matches" aria-live="polite" hidden></output>
+    <button id="reset" class="link" hidden>Clear filters</button>
+  </div>
   <main id="list"></main>
   <p class="hint">Click tabs on the shelf to pick which to stash. Click Restore or the title to reopen one terminal in Ghostty on your Mac. It comes off this list. Click a group's heading to name it. Drag an entry to move it to another group. If the Mac's offline, your clicks wait until it's back.</p>
 </div>
@@ -574,20 +591,22 @@ function nameButton(g) {
   return heading;
 }
 
-function groupBlock(g) {
+function groupBlock(g, filtered = false) {
   const created = new Date(g.createdAt);
-  const busy = g.items.some((i) => i.status === "pending");
+  const busy = g.items.some((i) => i.status === "pending" || i.queuedAction);
+  // Never expand a filtered click against the full group, even after an offline edit.
+  const target = filtered ? { itemIds: g.items.map((i) => i.id) } : { groupId: g.id };
   const name = groupName(g);
   return el("section", { class: "group", ...dropHandlers(g.id) },
     el("div", { class: "group-head" },
       nameButton(g),
       el("span", { class: "when", title: created.toLocaleString() }, whenText(g, Boolean(name))),
       el("span", { class: "group-actions" },
-        el("button", { class: "link", disabled: busy, onclick: () => act("/api/restore", { groupId: g.id }, restoredText) }, "Restore all"),
+        el("button", { class: "link", disabled: busy, onclick: () => act("/api/restore", target, restoredText) }, filtered ? "Restore matches" : "Restore all"),
         el("button", { class: "link danger", disabled: busy, onclick: () => {
-          if (confirm(`Delete these ${plural(g.items.length, "terminal")} from the stash? pi sessions stay on disk.`))
-            act("/api/delete", { groupId: g.id }, (r) => `Deleted ${plural(r.deleted, "terminal")}`);
-        } }, "Delete all")),
+          if (confirm(`Delete these ${plural(g.items.length, "terminal")} from the stash? Session files stay on disk.`))
+            act("/api/delete", target, (r) => `Deleted ${plural(r.deleted, "terminal")}`);
+        } }, filtered ? "Delete matches" : "Delete all")),
       g.note ? el("div", { class: "note" }, g.note) : null),
     el("ul", { class: "items" }, g.items.map((item, i) => itemRow(item, g.items[i - 1]))),
   );
@@ -724,6 +743,29 @@ async function stashShelf(data) {
   refresh(true);
 }
 
+const search = document.getElementById("search");
+const kind = document.getElementById("kind");
+const reset = document.getElementById("reset");
+const matches = document.getElementById("matches");
+let savedGroups = [];
+let olderOpen = false;
+search.addEventListener("input", renderList);
+kind.addEventListener("change", renderList);
+reset.addEventListener("click", () => {
+  search.value = kind.value = "";
+  renderList();
+  search.focus();
+});
+
+function matchesItem(item, group, words) {
+  const type = item.live ? "live" : item.remote && item.kind === "shell" ? "ssh" : item.kind;
+  if (kind.value && kind.value !== type) return false;
+  const text = [groupName(group), group.note, item.title, item.cwd, item.cwdShort, item.remote?.host,
+    KIND_NAME[item.kind], item.remote && "ssh", item.summary, item.lastUser, item.lastAssistant,
+    item.interrupted && "stopped mid-task", item.live && "live phrixus"].filter(Boolean).join(" ").toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
 function render(state) {
   for (const [id, typed] of typedNames) {
     const g = state.groups.find((x) => x.id === id);
@@ -735,7 +777,27 @@ function render(state) {
   const total = state.groups.reduce((n, g) => n + g.items.length, 0);
   document.getElementById("total").textContent = total ? `${plural(total, "terminal")} in ${plural(state.groups.length, "group")}` : "Nothing stashed";
   document.title = total ? `oneterm (${total})` : "oneterm";
-  if (!state.groups.length) {
+  savedGroups = state.groups;
+  renderList();
+}
+
+function renderList() {
+  const words = search.value.toLowerCase().match(/\S+/g) || [];
+  const filtered = Boolean(words.length || kind.value);
+  document.getElementById("filters").hidden = !savedGroups.length && !filtered;
+  matches.hidden = reset.hidden = !filtered;
+  const groups = filtered ? savedGroups.map((g) => ({ ...g, items: g.items.filter((i) => matchesItem(i, g, words)) }))
+    .filter((g) => g.items.length) : savedGroups;
+  if (filtered) {
+    const n = groups.reduce((sum, g) => sum + g.items.length, 0);
+    matches.textContent = `${n} ${n === 1 ? "match" : "matches"}`;
+    if (!n) {
+      list.replaceChildren(el("div", { class: "empty" }, el("h2", {}, "No matching terminals"),
+        el("p", {}, "Try another search or clear the filters.")));
+      return;
+    }
+  }
+  if (!groups.length) {
     list.replaceChildren(el("div", { class: "empty" },
       el("h2", {}, "Nothing stashed"),
       el("p", {}, "When the tabs pile up, stash them here and come back to one at a time."),
@@ -743,20 +805,18 @@ function render(state) {
     return;
   }
   const cutoff = Date.now() - OLDER_THAN_DAYS * 86400e3;
-  const recent = state.groups.filter((g) => new Date(g.createdAt) >= cutoff);
-  const older = state.groups.filter((g) => new Date(g.createdAt) < cutoff);
-  const nodes = recent.map(groupBlock);
+  const recent = filtered ? groups : groups.filter((g) => new Date(g.createdAt) >= cutoff);
+  const older = filtered ? [] : groups.filter((g) => new Date(g.createdAt) < cutoff);
+  const nodes = recent.map((g) => groupBlock(g, filtered));
   if (older.length) {
     const n = older.reduce((k, g) => k + g.items.length, 0);
-    nodes.push(el("details", { class: "older" },
+    nodes.push(el("details", { class: "older", open: olderOpen, ontoggle: (e) => { olderOpen = e.target.open; } },
       el("summary", {}, `Older than ${OLDER_THAN_DAYS} days: ${plural(n, "terminal")}`),
-      older.map(groupBlock)));
+      older.map((g) => groupBlock(g))));
   }
-  const open = list.querySelector("details.older")?.open;
   // Rebuilding the list would drop keyboard focus from a group heading just renamed.
   const focused = document.activeElement?.closest?.(".gname")?.dataset.group;
   list.replaceChildren(...nodes);
-  if (open) list.querySelector("details.older").open = true;
   if (focused) list.querySelector(`.gname[data-group="${CSS.escape(focused)}"]`)?.focus();
 }
 
