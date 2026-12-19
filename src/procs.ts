@@ -32,6 +32,7 @@ export interface LivePi {
 
 export type Foreground =
 	| { kind: "unknown" }
+	| { kind: "phrixus"; link: string; shell: number }
 	| { kind: "shell"; cwd?: string }
 	| { kind: "pi"; pid: number; live: LivePi }
 	| { kind: "claude"; pid: number; live: LivePi }
@@ -128,6 +129,12 @@ export function foreground(tty: string, procs: Proc[], live: Map<number, LivePi>
 
 	const leader = group.find((p) => p.pid === tpgid) ?? group[0];
 	const program = programName(leader.args);
+	if (program === "autossh" && leader.args.includes(" phrixus ") && leader.args.includes("/usr/local/sbin/phx-shell")) {
+		// Never save the raw autossh command or force-close an older shortcut
+		// whose tab watcher would kill the live session.
+		const link = leader.args.match(/ phrixus : oneterm-phrixus:([a-f\d-]+); /i)?.[1];
+		return { kind: "phrixus", link: link ?? "", shell: leader.ppid };
+	}
 	// The recorder leads the foreground group, but only the actual ssh child
 	// owns the connection. Never guess from another process on the same tty.
 	if (program === "node" && leader.args.includes(SSH_WRAPPER)) {

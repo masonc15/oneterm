@@ -79,6 +79,16 @@ In a new Ghostty tab, `ssh nuada` now keeps the last 200 lines of output (up to 
 
 Printed secrets can be in that text. It's kept in owner-only files under `~/.oneterm/scrollback/`, not in the hub, history or restore command. Deleting a stashed shell removes its file. The Mac agent cleans up unreferenced files once they're at least an hour old. Older tabs without a recording reconnect as before.
 
+### The phrixus shortcut
+
+`phrixus` and `phrixus NAME` in Ghostty use autossh and zmx. Unlike plain SSH, stashing detaches the live session. Jobs keep running, and restore reattaches with the existing scrollback and keychain access. No agent is stopped or sent a prompt. If the server is unreachable, already attached, or the name now belongs to another session, the entry stays in the stash.
+
+Closing a tab normally still ends its session. A stash or detected Ghostty crash sets `keep=1` so the remote cleanup job leaves it alone. Deleting the stash entry doesn't kill the remote work. Use `phrixus ls` to see sessions and `phrixus kill NAME` to end one.
+
+This integration is specific to the existing `phrixus` shell function and `/usr/local/sbin/phx-shell` on that Mac. Install `support/phrixus.py` as `~/.oneterm/phrixus.py` there, add `phrixus` to `remoteHosts` here, and have the shortcut source `support/phrixus.zsh` and call `oneterm_phrixus "$name"` instead of starting its usual tab watcher in Ghostty. Use a fresh shell after setup. Older shortcut tabs are left open.
+
+### Hub
+
 The hub is optional. Without `~/.oneterm/hub.json`, the LaunchAgent still saves tabs when Ghostty closes and still nudges, and you use the CLI instead of the page. The hub runs in Docker, and `./deploy-hub.sh HOST` copies it to your server over ssh and starts it. Make a random token and put it in `~/.oneterm/hub.json` on your Mac as `{"url": "...", "token": "..."}`. On the server, `~/docker/oneterm/.env` needs that same token as `ONETERM_TOKEN`, plus `ONETERM_HOSTS`, which lists every `host:port` you'll open the page with, separated by commas.
 
 Saved command lines stay on your Mac. The page shows a generic label for those entries, but it still shows agent titles, summaries, and message excerpts.

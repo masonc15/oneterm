@@ -5,6 +5,7 @@ import { closeTerminals, instance, listTabs, type Tab } from "./ghostty.ts";
 import { alive, foreground, type LivePi, livePis, snapshot } from "./procs.ts";
 import { type Ack, cancelAgent, checkSession, pollAgent, remoteAgent, requestAgent } from "./agents.ts";
 import { withFrInfo } from "./fr.ts";
+import { disarm, phrixusItem, protectSession } from "./phrixus.ts";
 import {
 	ACK_DIR,
 	captureGroup,
@@ -188,7 +189,11 @@ export function classifyTab(tab: Tab, procs: ReturnType<typeof snapshot>, live: 
 		// Only the record keeps what a hook last saw; a stash gets it from the agent as it stops.
 		const seen = (a: LivePi) => opts.record ? { lastUser: a.lastUser || undefined, lastAssistant: a.lastAssistant || undefined,
 			interrupted: (a.phase !== undefined && !IDLE_PHASES.has(a.phase)) || undefined } : {};
-		if (fg.kind === "unknown") {
+		if (fg.kind === "phrixus") {
+			const session = phrixusItem(fg.link, fg.shell, base);
+			if (session) tabItems.push(session);
+			else skip = fg.link ? "waiting for phrixus to connect" : "phrixus needs a new shortcut login";
+		} else if (fg.kind === "unknown") {
 			// Never close or invent a command for an unreadable foreground job.
 			const prior = opts.previous?.find((i) => i.terminalId === term.id);
 			if (opts.record && prior) tabItems.push(prior);
@@ -263,6 +268,11 @@ export function stash(opts: StashOptions): StashResult {
 			result.skipped.push({ title, reason: skip });
 			continue;
 		}
+		// Never change remote labels for the picker, a dry run, or an ineligible split tab.
+		if (!opts.dryRun && tabItems.some((i) => i.phrixus && !protectSession(i.phrixus))) {
+			result.skipped.push({ title, reason: "phrixus session unavailable, changed, or shared; left open" });
+			continue;
+		}
 		result.tabs++;
 		for (const item of tabItems) {
 			items.push(item);
@@ -305,6 +315,7 @@ export function stash(opts: StashOptions): StashResult {
 		}
 	}
 	if (requests.length) spawnReaper(group.id, timeoutMs);
+	for (const item of items) if (item.phrixus) disarm(item.phrixus);
 	closeTerminals(closeNow);
 	return result;
 }

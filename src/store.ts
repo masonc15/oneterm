@@ -14,6 +14,12 @@ const LOCK_DIR = join(HOME, "stash.lock");
 export type ItemKind = "pi" | "claude" | "codex" | "shell" | "ssh" | "command";
 export type ItemStatus = "pending" | "stashed";
 
+export interface PhrixusSession { name: string; identity: string; link: string }
+
+export function validPhrixusName(name: string) {
+	return typeof name === "string" && /^[a-z\d_][a-z\d_.-]{0,39}$/i.test(name) && !["ls", "kill"].includes(name);
+}
+
 export interface Item {
 	id: string;
 	kind: ItemKind;
@@ -41,6 +47,8 @@ export interface Item {
 	terminalId?: string;
 	/** Identifies the private local output file for this SSH login, never the text. */
 	scrollbackId?: string;
+	/** Reattach this existing zmx server, never recreate its contents or resume its agent. */
+	phrixus?: PhrixusSession;
 }
 
 export interface Group {
@@ -183,6 +191,12 @@ export const RESUME_PROMPT = "Continue where you left off. This session was clos
 
 /** The command that reopens an item. With `resume`, an agent that was stopped mid-task also gets RESUME_PROMPT. */
 export function restoreCommand(item: Item, opts: { resume?: boolean } = {}): string | undefined {
+	if (item.phrixus) {
+		const { name, identity } = item.phrixus;
+		if (!validPhrixusName(name) || !/^\d+-\d+$/.test(identity))
+			throw new Error("invalid phrixus session");
+		return opts.resume ? `ONETERM_PHX_ID=${identity} phrixus ${name}` : `phrixus ${name}`;
+	}
 	let command: string | undefined;
 	if (item.kind === "pi" && item.sessionFile) {
 		// Only an actual local restore requests recovery. Previews and SSH stay manual.

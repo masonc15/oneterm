@@ -162,6 +162,10 @@ async function main() {
 			for (const [reason, count] of reasons) parts.push(`kept ${count} open: ${reason}`);
 			return console.log(parts.join(" · "));
 		}
+		case "_phx-watch": {
+			const { watchPhrixus } = await import("./phrixus.ts");
+			return watchPhrixus(Number(args[0]), args[1], args[2], args[3]);
+		}
 		case "_ssh": {
 			const { runSsh } = await import("./scrollback.ts");
 			process.exitCode = await runSsh(args.shift()!, args);

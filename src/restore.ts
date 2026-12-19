@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { type OpenSpec, openTabs } from "./ghostty.ts";
 import { type Item, load, logHistory, restoreCommand, update } from "./store.ts";
 import { checkSession } from "./agents.ts";
+import { canReattach, confirmed } from "./phrixus.ts";
 import { forgetTail, keepForRestore, validKey } from "./scrollback.ts";
 
 export interface RestoreResult {
@@ -45,6 +47,10 @@ export function restore(itemIds: string[], open = openTabs): RestoreResult {
 
 	const byTab = new Map<string, Item[]>();
 	for (const item of picked) {
+		if (item.phrixus && !canReattach(item.phrixus)) {
+			result.unavailable.push(item.title);
+			continue;
+		}
 		if (localAgent(item) && !directory(item.cwd)) {
 			result.missingDirs.push(item.cwd);
 			continue;
@@ -63,14 +69,30 @@ export function restore(itemIds: string[], open = openTabs): RestoreResult {
 	const tabs = [...byTab.values()];
 	if (!tabs.length) return result;
 	for (const item of tabs.flat()) if (item.scrollbackId) keepForRestore(item.scrollbackId);
-	open(tabs.map((items) => items.map(spec)));
+	const links = new Map<Item, string>();
+	open(tabs.map((items) => items.map((item) => {
+		const launch = spec(item);
+		if (item.phrixus) {
+			const link = randomUUID();
+			links.set(item, link);
+			launch.input = `ONETERM_PHX_LINK=${link} ${launch.input}`;
+		}
+		return launch;
+	})));
 
-	const done = new Set(tabs.flat().map((i) => i.id));
+	const deadline = Date.now() + 10_000;
+	const restored = tabs.flat().filter((item) => {
+		if (!item.phrixus || confirmed(item.phrixus, links.get(item)!, deadline)) return true;
+		result.unavailable.push(item.title);
+		return false;
+	});
+	if (!restored.length) return result;
+	const done = new Set(restored.map((i) => i.id));
 	update((s) => {
 		for (const g of s.groups) g.items = g.items.filter((i) => !done.has(i.id));
 	});
-	logHistory("restore", tabs.flat());
-	result.restored = tabs.flat().map((i) => i.kind === "command" ? "Command" : i.kind === "ssh" ? "SSH" : i.title);
+	logHistory("restore", restored);
+	result.restored = restored.map((i) => i.kind === "command" ? "Command" : i.kind === "ssh" ? "SSH" : i.title);
 	return result;
 }
 

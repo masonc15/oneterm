@@ -12,6 +12,7 @@ import { instance, listTabs } from "./ghostty.ts";
 import { livePis, snapshot } from "./procs.ts";
 import { classifyTab, reconcilePending } from "./stash.ts";
 import { pruneTails } from "./scrollback.ts";
+import { protectSession } from "./phrixus.ts";
 import { captureGroup, type Group, HOME, type Item, logHistory, newId, readJson, type Stash, update, writeAtomic } from "./store.ts";
 
 const OPEN_FILE = join(HOME, "open.json");
@@ -71,6 +72,7 @@ export function checkTabs(): { open: number | null; saved: Group | null } {
 }
 
 function sessionKey(item: Item) {
+	if (item.phrixus) return `phrixus:${item.phrixus.name}:${item.phrixus.identity}`;
 	return item.sessionId && `${item.kind}:${item.remote?.host ?? ""}:${item.sessionId}`;
 }
 
@@ -100,7 +102,11 @@ export function saveClosed(open: OpenTabs, current: string | null = null): Group
 		s.groups.push(g);
 		return g;
 	});
-	if (group) logHistory("closed", group);
+	if (group) {
+		logHistory("closed", group);
+		// After a Mac reboot there may not have been a surviving local watcher.
+		for (const item of group.items) if (item.phrixus) protectSession(item.phrixus, true);
+	}
 	return group;
 }
 
