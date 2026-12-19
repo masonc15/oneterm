@@ -80,6 +80,26 @@ function watchGhostty(hubUrl: string | null) {
 	setInterval(check, WATCH_MS);
 }
 
+// Finish the batch even if a reply is lost. A short-lived stash behind that
+// reply must run now, not after the hub's resend delay. Retry by action id.
+export async function processBatch(actions: Action[], handled: Map<string, { result: unknown; at: number }>,
+	run: (action: Action) => unknown, report: (id: string, result: unknown) => Promise<unknown>) {
+	let failure: unknown;
+	for (const action of actions) {
+		const before = handled.get(action.id);
+		let result = before?.result;
+		if (!before) {
+			try { result = run(action); }
+			catch (err) { result = { error: (err as Error).message }; }
+			if (action.type !== "count") handled.set(action.id, { result, at: Date.now() });
+		}
+		if (action.type !== "count") log(`${action.type} ${action.id}${before ? " (already done)" : ""}`);
+		try { await report(action.id, result); }
+		catch (err) { failure ??= err; }
+	}
+	if (failure) throw failure;
+}
+
 export async function agent() {
 	const config = hubConfig();
 	watchGhostty(config?.url ?? null);
@@ -155,25 +175,11 @@ export async function agent() {
 	for (;;) {
 		try {
 			const batch = (await call(`/api/agent/next?wait=25&got=${got}`, {}, 40_000)) as { actions: Action[]; at?: number };
+			for (const [id, h] of handled) if (Date.now() - h.at > HANDLED_MS) handled.delete(id);
+			await processBatch(batch.actions, handled, run, (actionId, result) =>
+				call("/api/agent/done", { method: "POST", body: JSON.stringify({ actionId, result, groups: pageGroups() }) }));
 			if (typeof batch.at === "number") got = batch.at;
 			failures = 0;
-			for (const [id, h] of handled) if (Date.now() - h.at > HANDLED_MS) handled.delete(id);
-			for (const action of batch.actions) {
-				let result: unknown;
-				const before = handled.get(action.id);
-				if (before) result = before.result;
-				else {
-					try {
-						result = run(action);
-					} catch (err) {
-						result = { error: (err as Error).message };
-					}
-					// A count is harmless to repeat and comes every few seconds, so it isn't kept.
-					if (action.type !== "count") handled.set(action.id, { result, at: Date.now() });
-				}
-				if (action.type !== "count") log(`${action.type} ${action.itemIds?.length ?? action.scope ?? ""}${before ? " (sent again; already done)" : ""}: ${JSON.stringify(result)}`);
-				await call("/api/agent/done", { method: "POST", body: JSON.stringify({ actionId: action.id, result, groups: pageGroups() }) });
-			}
 		} catch (err) {
 			failures++;
 			if (failures === 1 || failures % 60 === 0) log(`hub unreachable: ${(err as Error).message}`);

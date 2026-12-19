@@ -72,6 +72,8 @@ test("a lost restore is shown truthfully, resent at once, and kept once the Mac 
 	// That reply was lost: the next poll still says got=0, and the restore goes out again
 	// right away instead of after a minute. Until then the page says it's still sending.
 	assert.equal((await item()).queuedState, "sending");
+	assert.equal((await item()).canCancel, false);
+	assert.equal((await page("/api/cancel", { actionId: clicked.actionId })).cancelled, 0);
 	const again = await agent("/api/agent/next?wait=1&got=0", first.at);
 	assert.equal(restores(again.body)[0]?.id, restores(first.body)[0].id);
 

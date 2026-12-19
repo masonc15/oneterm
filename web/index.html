@@ -347,7 +347,7 @@ function itemRow(item, prev) {
   if (item.queuedAction) {
     const text = item.queuedState === "running" ? "reopening" : item.queuedState === "sending" ? "sending to the Mac" : "reopens when the Mac is back";
     // Once the Mac has the click it may already be reopening, so it can't be called off.
-    const cancel = item.queuedState === "running" ? null
+    const cancel = item.canCancel === false || item.queuedState === "running" ? null
       : el("button", { onclick: () => act("/api/cancel", { actionId: item.queuedAction }, (r) => r.cancelled ? "Cancelled" : "Too late to cancel; the Mac already has it") }, "cancel");
     chips.push(el("span", { class: "chip queued" }, text, cancel));
   }

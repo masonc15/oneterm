@@ -143,14 +143,14 @@ function macOnline() {
 	return seen != null && Date.now() - seen < ONLINE_MS;
 }
 
-/** Whether the Mac has this action in hand (so it can no longer be cancelled). */
+/** Whether receipt was confirmed. Even an unconfirmed delivery may already be executing. */
 function delivered(a: Action) {
 	if (!a.sentAt) return false;
 	return state.agentGotAt == null ? true : a.sentAt <= state.agentGotAt;
 }
 
 function itemsOf(groupId: string) {
-	return state.groups.find((g) => g.id === groupId)?.items.map((i) => i.id) ?? [];
+	return view().groups.find((g) => g.id === groupId)?.items.filter((i) => i.status === "stashed" && !i.queuedAction).map((i) => i.id) ?? [];
 }
 
 /** The stash as the page should see it: the Mac's last copy with clicks it hasn't handled yet applied. */
@@ -158,12 +158,12 @@ function view() {
 	const tabs = macOnline() && state.tabs && Date.now() - state.tabs.at < COUNT_FRESH_MS ? state.tabs.counts : null;
 	const deleted = new Set(pending().flatMap((a) => (a.type === "delete" ? a.itemIds ?? [] : [])));
 	const online = macOnline();
-	const restoring = new Map<string, { queuedAction: string; queuedState: "waiting" | "sending" | "running" }>();
+	const restoring = new Map<string, { queuedAction: string; canCancel: boolean; queuedState: "waiting" | "sending" | "running" }>();
 	for (const a of pending()) {
 		if (a.type !== "restore") continue;
 		// waiting: the Mac is away. sending: it's online but hasn't got the click yet. running: it has.
 		const queuedState = delivered(a) ? "running" : online ? "sending" : "waiting";
-		for (const id of a.itemIds ?? []) restoring.set(id, { queuedAction: a.id, queuedState });
+		for (const id of a.itemIds ?? []) restoring.set(id, { queuedAction: a.id, canCancel: !a.sentAt, queuedState });
 	}
 	let groups = state.groups.map((g) => ({
 		...g,
@@ -379,8 +379,8 @@ async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL) {
 		}
 		case "/api/cancel": {
 			const before = state.actions.length;
-			// Once the Mac has a click in hand it may already be acting on it, so that one stays.
-			state.actions = state.actions.filter((a) => a.id !== data.actionId || a.doneAt || delivered(a));
+			// A sent batch can be running before the next poll acknowledges receipt.
+			state.actions = state.actions.filter((a) => a.id !== data.actionId || a.doneAt || a.sentAt);
 			save();
 			return send(res, 200, { cancelled: before - state.actions.length });
 		}
@@ -399,7 +399,9 @@ async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL) {
 }
 
 const server = createServer(async (req, res) => {
-	const url = new URL(req.url ?? "/", "http://hub");
+	let url: URL;
+	try { url = new URL(req.url ?? "/", "http://hub"); }
+	catch { return send(res, 400, { error: "invalid request URL" }); }
 	if (url.pathname === "/healthz") return send(res, 200, { ok: true });
 	// Reject other Host headers so a DNS-rebinding page can't pose as this one.
 	if (!HOSTS.has(String(req.headers.host ?? "").toLowerCase())) return send(res, 403, { error: "bad host" });
