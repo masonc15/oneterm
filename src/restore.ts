@@ -1,18 +1,30 @@
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { type OpenSpec, openTabs } from "./ghostty.ts";
 import { type Item, load, logHistory, restoreCommand, update } from "./store.ts";
-import { agentFileExists } from "./agents.ts";
+import { checkSession } from "./agents.ts";
 import { forgetTail, keepForRestore, validKey } from "./scrollback.ts";
 
 export interface RestoreResult {
 	restored: string[];
 	missing: string[];
+	missingDirs: string[];
+	unavailable: string[];
+}
+
+function directory(path: string) {
+	try { return statSync(path).isDirectory(); } catch { return false; }
+}
+
+function localAgent(item: Item) {
+	return !item.remote && ["pi", "claude", "codex"].includes(item.kind);
 }
 
 export function spec(item: Item): OpenSpec {
 	const localCwd = item.remote?.localCwd ?? item.cwd;
-	const cwd = existsSync(localCwd) ? localCwd : homedir();
+	const available = directory(localCwd);
+	if (!available && localAgent(item)) throw new Error(`Project directory unavailable: ${localCwd}`);
+	const cwd = available ? localCwd : homedir();
 	const cmd = restoreCommand(item, { resume: true });
 	if (!cmd) return { cwd };
 	// Give the local ssh function only a validated identifier, never terminal text.
@@ -24,31 +36,41 @@ export function spec(item: Item): OpenSpec {
 }
 
 /** Reopen items in Ghostty and remove them from the stash. Terminals that shared a tab share one again. */
-export function restore(itemIds: string[]): RestoreResult {
+export function restore(itemIds: string[], open = openTabs): RestoreResult {
 	const want = new Set(itemIds);
 	const picked: Item[] = [];
 	for (const group of load().groups) for (const item of group.items) if (want.has(item.id) && item.status === "stashed") picked.push(item);
-	const result: RestoreResult = { restored: [], missing: [] };
+	const result: RestoreResult = { restored: [], missing: [], missingDirs: [], unavailable: [] };
 	if (!picked.length) return result;
 
 	const byTab = new Map<string, Item[]>();
 	for (const item of picked) {
-		if (["pi", "claude", "codex"].includes(item.kind) && !agentFileExists(item)) {
-			result.missing.push(item.title);
+		if (localAgent(item) && !directory(item.cwd)) {
+			result.missingDirs.push(item.cwd);
 			continue;
 		}
-		byTab.set(item.tabKey, [...(byTab.get(item.tabKey) ?? []), item]);
+		if (["pi", "claude", "codex"].includes(item.kind)) {
+			const status = checkSession(item);
+			if (status !== "ready") {
+				const path = item.remote ? `${item.remote.host}:${item.cwd}` : item.cwd;
+				result[status].push(status === "missingDirs" ? path : item.title);
+				continue;
+			}
+		}
+		const key = item.splitId ?? item.id;
+		byTab.set(key, [...(byTab.get(key) ?? []), item]);
 	}
 	const tabs = [...byTab.values()];
+	if (!tabs.length) return result;
 	for (const item of tabs.flat()) if (item.scrollbackId) keepForRestore(item.scrollbackId);
-	openTabs(tabs.map((items) => items.map(spec)));
+	open(tabs.map((items) => items.map(spec)));
 
 	const done = new Set(tabs.flat().map((i) => i.id));
 	update((s) => {
 		for (const g of s.groups) g.items = g.items.filter((i) => !done.has(i.id));
 	});
 	logHistory("restore", tabs.flat());
-	result.restored = tabs.flat().map((i) => i.title);
+	result.restored = tabs.flat().map((i) => i.kind === "command" ? "Command" : i.kind === "ssh" ? "SSH" : i.title);
 	return result;
 }
 

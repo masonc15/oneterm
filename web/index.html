@@ -334,6 +334,8 @@ function restoredText(r) {
   const parts = [];
   if (r.restored.length) parts.push(`Reopened ${r.restored.length === 1 ? r.restored[0] : plural(r.restored.length, "terminal")}`);
   if (r.missing.length) parts.push(`session file missing for ${r.missing.join(", ")}`);
+  if (r.missingDirs?.length) parts.push(`project directory unavailable: ${r.missingDirs.join(", ")}`);
+  if (r.unavailable?.length) parts.push(`cannot verify session for ${r.unavailable.join(", ")}`);
   return parts.join(" · ") || "Nothing to restore";
 }
 

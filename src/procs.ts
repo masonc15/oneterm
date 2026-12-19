@@ -31,6 +31,7 @@ export interface LivePi {
 }
 
 export type Foreground =
+	| { kind: "unknown" }
 	| { kind: "shell"; cwd?: string }
 	| { kind: "pi"; pid: number; live: LivePi }
 	| { kind: "claude"; pid: number; live: LivePi }
@@ -41,7 +42,7 @@ export type Foreground =
 	| { kind: "ssh"; command: string; args: string; pid: number; scrollbackId?: string }
 	| { kind: "command"; command: string; pid: number };
 
-const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu", "login"]);
+const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu"]);
 const SSH_WRAPPER = ` --no-warnings ${fileURLToPath(new URL("./cli.ts", import.meta.url))} _ssh `;
 const ARGV_SCRIPT = new URL("../support/argv.py", import.meta.url).pathname;
 
@@ -116,7 +117,8 @@ export function foreground(tty: string, procs: Proc[], live: Map<number, LivePi>
 	const tpgid = onTty.find((p) => p.tpgid > 0)?.tpgid;
 	const group = onTty.filter((p) => p.pgid === tpgid);
 	// oneterm itself, run from a shell in this tab, counts as that shell.
-	if (!group.length || group.some((p) => p.pid === process.pid)) return { kind: "shell" };
+	if (group.length === 1 && group[0].pid === process.pid) return { kind: "shell" };
+	if (!group.length) return { kind: "unknown" };
 
 	const registered = group.find((p) => live.has(p.pid));
 	if (registered) {
@@ -133,7 +135,10 @@ export function foreground(tty: string, procs: Proc[], live: Map<number, LivePi>
 		const ssh = group.find((p) => p.ppid === leader.pid && programName(p.args) === "ssh");
 		if (ssh && validKey(key)) return { kind: "ssh", pid: ssh.pid, args: ssh.args, command: commandLine(ssh), scrollbackId: key };
 	}
-	if (SHELLS.has(program)) return { kind: "shell" };
+	// A shell name alone doesn't distinguish a prompt from `bash build.sh` or `sh -c …`.
+	if (group.length === 1 && SHELLS.has(program) && leader.args.split(/\s+/).slice(1).every(
+		(arg) => /^(?:-[il]+|--login|--interactive)$/.test(arg),
+	)) return { kind: "shell" };
 	const sessions = group.filter((p) => !headless(p.args));
 	const command = commandLine(leader);
 	if (sessions.some((p) => programName(p.args) === "pi")) return { kind: "pi-unregistered", pid: leader.pid, command };

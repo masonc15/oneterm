@@ -120,6 +120,19 @@ class AgentTests(unittest.TestCase):
             codex = json.loads((home / '.codex/hooks.json').read_text())
             self.assertEqual(codex['hooks']['Interrupt'][0]['hooks'][0]['timeout'], 3)
 
+    def test_ssh_scripts_and_other_foreground_jobs_are_not_idle(self):
+        p = dict(pid=11, ppid=1, pgid=11, tpgid=11, tty='pts/1', args='-zsh')
+        with patch.object(a, 'LINUX', True), patch.object(a, 'live', return_value=[]), \
+                patch.object(a, 'connection_of', return_value=['host', 'port']), patch.object(a, 'cwd_of', return_value='/work'):
+            for args in ['-zsh', '/bin/bash -il', 'fish --login']:
+                with patch.object(a, 'processes', return_value={11: dict(p, args=args)}):
+                    self.assertEqual(a.probe(['host', 'port']), {'cwd': '/work'})
+            for args in ['bash build.sh', '/bin/sh -c sleep', 'zsh -lic make', 'fish --command build']:
+                with patch.object(a, 'processes', return_value={11: dict(p, args=args)}):
+                    self.assertIn('skip', a.probe(['host', 'port']))
+            with patch.object(a, 'processes', return_value={11: p, 12: dict(p, pid=12, args='make')}):
+                self.assertIn('skip', a.probe(['host', 'port']))
+
     def test_ssh_matches_connection_not_recent_session(self):
         one = dict(pid=11, ppid=1, pgid=11, tpgid=11, tty='pts/1', args='codex')
         two = dict(pid=22, ppid=1, pgid=22, tpgid=22, tty='pts/2', args='claude')
@@ -224,7 +237,8 @@ class AgentTests(unittest.TestCase):
                 a.request(item, 'test-group', 5000)
                 self.assertTrue(a.poll(item)['pending'])
                 self.assertIsNone(child.poll())
-                state.update(phase='idle', tools=[])
+                state.update(tools=[])
+                a.transition(state, 'Stop', {'last_assistant_message': 'Done.'}, True)
                 a.write(a.NATIVE / ('%s.json' % child.pid), state)
                 self.assertTrue(a.poll(dict(item, identity='wrong'))['failed'])
                 self.assertIsNone(child.poll())
@@ -233,11 +247,34 @@ class AgentTests(unittest.TestCase):
                 done = a.poll(item)
                 self.assertTrue(done['done'])
                 self.assertEqual(done['ack']['sessionId'], 'test-session')
+                self.assertFalse(done['ack']['interrupted'])
+                self.assertEqual(done['ack']['lastAssistant'], 'Done.')
                 a.cancel(item)
             finally:
                 if child.poll() is None:
                     child.terminate()
                     child.wait()
+
+    def test_stopped_early_is_not_a_normal_completion(self):
+        state = dict(kind='claude', tools=['t'], phase='busy')
+        a.transition(state, 'PostToolUse', {'tool_use_id': 't'}, True)
+        a.transition(state, 'Stop', {}, True)
+        self.assertFalse(state['completed'])
+        a.transition(state, 'UserPromptSubmit', {'prompt': 'again'}, False)
+        a.transition(state, 'Stop', {'last_assistant_message': 'Done.'}, True)
+        self.assertTrue(state['completed'])
+        a.transition(state, 'UserPromptSubmit', {'prompt': 'next'}, False)
+        self.assertFalse(state.get('completed'))
+
+    def test_transcript_and_project_are_checked_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'session.jsonl'
+            path.write_text('{}')
+            for cwd, directory in [(tmp, True), (str(path), False), (str(path.parent / 'missing'), False)]:
+                req = dict(action='exists', path=str(path), cwd=cwd)
+                with patch.object(a.sys, 'stdin', io.StringIO(json.dumps(req))), patch.object(a.sys, 'stdout', io.StringIO()) as out:
+                    a.main()
+                    self.assertEqual(json.loads(out.getvalue()), {'exists': True, 'directory': directory})
 
     def test_expired_request_does_not_stop(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,9 +10,9 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, rmSync } from "no
 import { join } from "node:path";
 import { instance, listTabs } from "./ghostty.ts";
 import { livePis, snapshot } from "./procs.ts";
-import { classifyTab } from "./stash.ts";
+import { classifyTab, reconcilePending } from "./stash.ts";
 import { pruneTails } from "./scrollback.ts";
-import { type Group, HOME, type Item, logHistory, newId, readJson, type Stash, update, writeAtomic } from "./store.ts";
+import { captureGroup, type Group, HOME, type Item, logHistory, newId, readJson, type Stash, update, writeAtomic } from "./store.ts";
 
 const OPEN_FILE = join(HOME, "open.json");
 /** Agents rarely change behind an SSH tab, and each look is an ssh round trip. */
@@ -44,9 +44,9 @@ export function checkTabs(): { open: number | null; saved: Group | null } {
 	const last = readJson<OpenTabs>(OPEN_FILE);
 	let saved: Group | null = null;
 	if (last && last.ghostty !== ghostty) {
-		saved = saveClosed(last);
+		saved = saveClosed(last, ghostty);
 		rmSync(OPEN_FILE, { force: true });
-	}
+	} else reconcilePending(ghostty);
 	if (!ghostty) {
 		pruneTails([]);
 		return { open: 0, saved };
@@ -62,8 +62,9 @@ export function checkTabs(): { open: number | null; saved: Group | null } {
 	const live = livePis();
 	// Ghostty quit while we looked: these tabs may be half gone. The next check saves the last full record.
 	if (instance() !== ghostty) return { open: null, saved };
-	const items = tabs.flatMap((tab) => classifyTab(tab, procs, live, { record: true, probeAgeMs: PROBE_AGE_MS }).tabItems);
-	const open: OpenTabs = { ghostty, seenAt: new Date().toISOString(), items, previous: last?.ghostty === ghostty ? last.items : [] };
+	const previous = last?.ghostty === ghostty ? last.items : [];
+	const items = tabs.flatMap((tab) => classifyTab(tab, procs, live, { record: true, probeAgeMs: PROBE_AGE_MS, previous }).tabItems);
+	const open: OpenTabs = { ghostty, seenAt: new Date().toISOString(), items, previous };
 	writeAtomic(OPEN_FILE, `${JSON.stringify(open)}\n`);
 	pruneTails([...open.items, ...open.previous]);
 	return { open: tabs.length, saved };
@@ -73,7 +74,8 @@ function sessionKey(item: Item) {
 	return item.sessionId && `${item.kind}:${item.remote?.host ?? ""}:${item.sessionId}`;
 }
 
-export function saveClosed(open: OpenTabs): Group | null {
+export function saveClosed(open: OpenTabs, current: string | null = null): Group | null {
+	reconcilePending(current, open.ghostty);
 	const group = update((s) => {
 		const items = closedItems(open, s);
 		if (!items.length) return null;
@@ -93,7 +95,8 @@ export function saveClosed(open: OpenTabs): Group | null {
 				return false;
 			});
 		}
-		const g: Group = { id: newId("g"), createdAt: open.seenAt, note: CLOSED_NOTE, items };
+		const g = captureGroup(items, open.seenAt);
+		g.note = CLOSED_NOTE;
 		s.groups.push(g);
 		return g;
 	});

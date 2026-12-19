@@ -54,6 +54,14 @@ test("remote resume quotes both shell layers", () => {
 	assert.ok(command?.includes("claude --resume exact-id"));
 	assert.ok(command?.includes("cd -- "));
 });
+test("only a lone interactive shell counts as idle", () => {
+	const p = { pid: 123, ppid: 1, pgid: 123, tpgid: 123, tty: "ttys999", args: "-zsh" };
+	for (const args of ["-zsh", "/bin/bash -il", "fish --login"]) assert.equal(foreground(p.tty, [{ ...p, args }], new Map()).kind, "shell");
+	for (const args of ["bash build.sh", "sh -c make", "zsh -lic task", "fish --command run"])
+		assert.equal(foreground(p.tty, [{ ...p, args }], new Map()).kind, "command");
+	assert.equal(foreground(p.tty, [p, { ...p, pid: 124, args: "make" }], new Map()).kind, "command");
+});
+
 test("registered foreground keeps its agent kind", () => {
 	const p = { pid: 123, ppid: 1, pgid: 123, tpgid: 123, tty: "ttys999", args: "codex" };
 	const live = { pid: 123, kind: "codex" as const, sessionId: "exact", sessionFile: "/s", cwd: "/tmp", name: null, identity: "start" };

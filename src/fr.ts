@@ -72,7 +72,7 @@ export function frInfo(sessions: Session[]): (FrInfo | null)[] {
 }
 
 /** These items with fr's title and summary where it has them. */
-export function withFrInfo<T extends Session & { title: string; summary?: string }>(items: T[]): T[] {
+export function withFrInfo<T extends Session & { title: string; summary?: string }>(items: T[]): (T & { summary?: string })[] {
 	const info = frInfo(items);
 	return items.map((item, i) => {
 		const found = info[i];

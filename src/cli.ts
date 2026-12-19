@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { withFrInfo } from "./fr.ts";
 import { groupItemIds, move, remove, rename, restore } from "./restore.ts";
-import { reap, type Scope, stash } from "./stash.ts";
+import { reap, stash, type StashOptions } from "./stash.ts";
 import { displayCwd, findItem, type Item, load, restoreCommand } from "./store.ts";
 
 const HELP = `oneterm: OneTab for Ghostty tabs and agents
@@ -26,11 +26,44 @@ function flag(args: string[], name: string) {
 	return true;
 }
 
-function option(args: string[], name: string) {
-	const i = args.indexOf(name);
-	if (i === -1) return undefined;
-	const [, value] = args.splice(i, 2);
-	return value;
+function stashArgs(args: string[]): StashOptions & { json?: boolean } {
+	const opts: StashOptions & { json?: boolean } = { scope: "all" };
+	const seen = new Set<string>();
+	while (args.length) {
+		const key = args.shift()!;
+		if (seen.has(key)) throw new Error(`oneterm stash: duplicate ${key}`);
+		seen.add(key);
+		const value = () => {
+			const v = args.shift();
+			if (!v?.trim() || v.startsWith("-")) throw new Error(`oneterm stash: missing value for ${key}`);
+			return v;
+		};
+		switch (key) {
+			case "--all": break;
+			case "--others": opts.scope = "others"; break;
+			case "--this": opts.scope = "this"; break;
+			case "--force": opts.force = true; break;
+			case "--dry-run": opts.dryRun = true; break;
+			case "--json": opts.json = true; break;
+			case "--note": opts.note = value(); break;
+			case "--tabs":
+				opts.tabIds = value().split(",");
+				if (opts.tabIds.some((id) => !/^[\w-]+$/.test(id))) throw new Error("oneterm stash: invalid --tabs");
+				break;
+			case "--from-pid":
+				opts.fromPid = Number(value());
+				if (!Number.isSafeInteger(opts.fromPid) || opts.fromPid < 1) throw new Error("oneterm stash: invalid --from-pid");
+				break;
+			case "--timeout":
+				opts.timeoutMs = Number(value()) * 1000;
+				if (!Number.isSafeInteger(opts.timeoutMs) || opts.timeoutMs < 1 || opts.timeoutMs > 2_147_483_647) throw new Error("oneterm stash: invalid --timeout");
+				break;
+			default: throw new Error(`oneterm stash: unexpected argument ${key}`);
+		}
+	}
+	if (["--all", "--others", "--this", "--tabs"].filter((k) => seen.has(k)).length > 1)
+		throw new Error("oneterm stash: conflicting tab selections");
+	return opts;
 }
 
 function expandIds(ids: string[]) {
@@ -117,21 +150,9 @@ async function main() {
 	const cmd = args.shift();
 	switch (cmd) {
 		case "stash": {
-			const scope: Scope = flag(args, "--others") ? "others" : flag(args, "--this") ? "this" : (flag(args, "--all"), "all");
-			const fromPid = option(args, "--from-pid");
-			const tabs = option(args, "--tabs");
-			const timeout = option(args, "--timeout");
-			const json = flag(args, "--json");
-			const dryRun = flag(args, "--dry-run");
-			const r = stash({
-				dryRun,
-				scope,
-				force: flag(args, "--force"),
-				note: option(args, "--note"),
-				fromPid: fromPid ? Number(fromPid) : undefined,
-				tabIds: tabs?.split(","),
-				timeoutMs: timeout ? Number(timeout) * 1000 : undefined,
-			});
+			const { json, ...opts } = stashArgs(args);
+			const { dryRun } = opts;
+			const r = stash(opts);
 			if (json) return console.log(JSON.stringify(r));
 			const n = r.stashed.length + r.pending.length;
 			const parts = [n ? `${dryRun ? "Would stash" : "Stashed"} ${n} terminal${n === 1 ? "" : "s"}` : "Nothing to stash"];
@@ -155,6 +176,8 @@ async function main() {
 			const r = restore(ids);
 			if (r.restored.length) console.log(`Restored ${r.restored.join(", ")}`);
 			if (r.missing.length) console.log(`Session file missing for ${r.missing.join(", ")}`);
+			if (r.unavailable.length) console.log(`Cannot verify session for ${r.unavailable.join(", ")}`);
+			if (r.missingDirs.length) console.log(`Project directory unavailable: ${r.missingDirs.join(", ")}`);
 			return;
 		}
 		case "mv": {

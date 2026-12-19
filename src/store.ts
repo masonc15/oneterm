@@ -22,6 +22,8 @@ export interface Item {
 	status: ItemStatus;
 	/** Ghostty tab this terminal shared with others; restore reopens them as splits. */
 	tabKey: string;
+	/** Stable across moves, unlike the current group or a reused Ghostty tab id. */
+	splitId?: string;
 	command?: string;
 	sessionId?: string;
 	sessionFile?: string;
@@ -47,6 +49,9 @@ export interface Group {
 	/** A name given on the page or with `oneterm name`. */
 	name?: string;
 	note?: string;
+	/** The watchdog can recover an abandoned stash without racing its reaper. */
+	pendingUntil?: number;
+	ghostty?: string;
 	items: Item[];
 }
 
@@ -85,6 +90,13 @@ export function newId(prefix: string) {
 	return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+/** Scope Ghostty's reusable tab ids to this capture, even after items move. */
+export function captureGroup(items: Item[], createdAt = new Date().toISOString()): Group {
+	const id = newId("g");
+	for (const item of items) item.splitId = `${id}/${item.tabKey}`;
+	return { id, createdAt, items };
+}
+
 export function readJson<T>(path: string): T | null {
 	try {
 		return JSON.parse(readFileSync(path, "utf8")) as T;
@@ -100,7 +112,20 @@ export function writeAtomic(path: string, data: string) {
 }
 
 export function load(): Stash {
-	return readJson<Stash>(STASH_FILE) ?? { version: 1, groups: [] };
+	try {
+		const s: Stash = JSON.parse(readFileSync(STASH_FILE, "utf8"));
+		if (s?.version !== 1 || !Array.isArray(s.groups) || !s.groups.every((g) =>
+			typeof g?.id === "string" && typeof g.createdAt === "string" && Array.isArray(g.items) && g.items.every((i) =>
+				typeof i?.id === "string" && typeof i.title === "string" && typeof i.cwd === "string" && typeof i.tabKey === "string" &&
+				["pi", "claude", "codex", "shell", "ssh", "command"].includes(i.kind) && ["stashed", "pending"].includes(i.status))))
+			throw new Error("invalid or unsupported stash format");
+		// Older entries have only a tab id, unique within the original capture.
+		for (const g of s.groups) for (const i of g.items) i.splitId ??= `${g.id}/${i.tabKey}`;
+		return s;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, groups: [] };
+		throw new Error(`oneterm: cannot read ${STASH_FILE}: ${(err as Error).message}`);
+	}
 }
 
 function sleepSync(ms: number) {

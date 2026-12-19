@@ -1,16 +1,16 @@
 import { spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { closeTerminals, listTabs, type Tab } from "./ghostty.ts";
+import { closeTerminals, instance, listTabs, type Tab } from "./ghostty.ts";
 import { alive, foreground, type LivePi, livePis, snapshot } from "./procs.ts";
-import { agentFileExists, cancelAgent, pollAgent, remoteAgent, requestAgent } from "./agents.ts";
+import { type Ack, cancelAgent, checkSession, pollAgent, remoteAgent, requestAgent } from "./agents.ts";
 import { withFrInfo } from "./fr.ts";
 import {
 	ACK_DIR,
+	captureGroup,
 	config,
 	displayCwd,
 	ensureDirs,
-	type Group,
 	load,
 	type Item,
 	logHistory,
@@ -97,7 +97,7 @@ export function countTabs(): { all: TabCounts; list: TabRow[]; open: number; cap
 	let at = 0;
 	for (const { c } of counted) c.tabItems = titled.slice(at, (at += c.tabItems.length));
 	// A tab with any pi counts as pi, and is named after it.
-	const label = (c: Classified) => {
+	const label = (c: Classified): TabCounts["stash"][number] => {
 		const kinds = c.tabItems.map((i) => i.kind);
 		const kind = (["pi", "claude", "codex", "ssh", "command"] as const).find((k) => kinds.includes(k)) ?? "shell";
 		const item = c.tabItems.find((i) => i.kind === kind);
@@ -138,7 +138,7 @@ function pickTabs(tabs: Tab[], opts: StashOptions, procs: ReturnType<typeof snap
 		const picked = new Set(opts.picked);
 		return tabs.filter((t) => t.terminals.some((x) => picked.has(`${t.id}/${x.id}`)));
 	}
-	if (opts.tabIds?.length) return tabs.filter((t) => opts.tabIds!.includes(t.id));
+	if (opts.tabIds) return tabs.filter((t) => opts.tabIds!.includes(t.id));
 	if (opts.scope === "all") return tabs;
 	const current = opts.fromPid ? tabOfPid(tabs, opts.fromPid, procs) : tabs.find((t) => t.windowIndex === 0 && t.selected);
 	if (!current) throw new Error("oneterm: could not tell which tab is the current one");
@@ -164,13 +164,17 @@ export interface ClassifyOptions {
 	record?: boolean;
 	/** How old an answer from an SSH host can be (default 2 s). */
 	probeAgeMs?: number;
+	/** Last successful snapshot, restricted to the same Ghostty instance. */
+	previous?: Item[];
 }
 
 /** Turn one tab's terminals into stash items, or say why the tab has to stay open. */
 export function classifyTab(tab: Tab, procs: ReturnType<typeof snapshot>, live: ReturnType<typeof livePis>, opts: ClassifyOptions = {}): Classified {
 	const title = stripGlyph(tab.name);
-	const waiting = new Set(load().groups.flatMap((g) => g.items.filter((i) => i.status === "pending").map((i) => i.terminalId)));
-	if (!opts.record && tab.terminals.some((t) => waiting.has(t.id))) return { title, tabItems: [], skip: "already stashing", working: false };
+	if (!opts.record) {
+		const waiting = new Set(load().groups.flatMap((g) => g.items.filter((i) => i.status === "pending").map((i) => i.terminalId)));
+		if (tab.terminals.some((t) => waiting.has(t.id))) return { title: "Stashing", tabItems: [], skip: "already stashing", working: false };
+	}
 	const tabItems: Item[] = [];
 	let skip: string | null = null;
 	let working = false;
@@ -184,11 +188,22 @@ export function classifyTab(tab: Tab, procs: ReturnType<typeof snapshot>, live: 
 		// Only the record keeps what a hook last saw; a stash gets it from the agent as it stops.
 		const seen = (a: LivePi) => opts.record ? { lastUser: a.lastUser || undefined, lastAssistant: a.lastAssistant || undefined,
 			interrupted: (a.phase !== undefined && !IDLE_PHASES.has(a.phase)) || undefined } : {};
-		if (fg.kind === "shell") tabItems.push({ ...base, kind: "shell", status: "stashed", title: displayCwd(term.cwd) });
+		if (fg.kind === "unknown") {
+			// Never close or invent a command for an unreadable foreground job.
+			const prior = opts.previous?.find((i) => i.terminalId === term.id);
+			if (opts.record && prior) tabItems.push(prior);
+			else skip = "unknown foreground process";
+		} else if (fg.kind === "shell") tabItems.push({ ...base, kind: "shell", status: "stashed", title: displayCwd(term.cwd) });
 		else if (fg.kind === "ssh") {
 			const r = remoteAgent(fg.pid, fg.args, term.cwd, opts.probeAgeMs);
-			if (r.skip) cantStash(r.skip, fg.command);
-			else if (r.live) {
+			if (r.skip) {
+				// A failed probe says nothing about a previously verified shell. Match
+				// the recorder's login UUID, not just the reusable tab or terminal.
+				const prior = opts.record && r.unavailable && fg.scrollbackId && opts.previous?.find((i) =>
+					i.terminalId === term.id && i.scrollbackId === fg.scrollbackId && i.kind === "shell" && i.remote?.host === r.remote.host);
+				if (prior) tabItems.push({ ...prior, tabKey: tab.id, remote: r.remote });
+				else cantStash(r.skip, fg.command);
+			} else if (r.live) {
 				const a = r.live;
 				working ||= a.phase === "busy";
 				tabItems.push({ ...base, kind: a.kind, status: "pending", cwd: a.cwd,
@@ -218,13 +233,13 @@ export function classifyTab(tab: Tab, procs: ReturnType<typeof snapshot>, live: 
 			cantStash("pi needs /reload-all", fg.command);
 		} else if (fg.kind === "agent-unregistered") {
 			cantStash(fg.agent === "codex" ? "Codex needs trusted /hooks and --no-daemon" : "Claude Code needs oneterm hooks", fg.command);
-		} else if (opts.force || opts.record) {
-			tabItems.push({ ...base, kind: "command", status: "stashed", command: fg.command });
 		} else {
-			skip = `running ${fg.command.split(/\s+/)[0].split("/").pop()}`;
+			if (opts.force || opts.record) tabItems.push({ ...base, title: "Command", kind: "command", status: "stashed", command: fg.command });
+			else skip = `running ${fg.command.split(/\s+/)[0].split("/").pop()}`;
 		}
 	}
-	return { title, tabItems, skip, working };
+	// A skipped terminal's title can be its entire argv. Keep it off the tab picker.
+	return { title: skip ? "Command" : title, tabItems, skip, working };
 }
 
 /** Phases in which a session is waiting on the user: Claude Code's and Codex's hook phases, and pi's "prompt". */
@@ -263,7 +278,12 @@ export function stash(opts: StashOptions): StashResult {
 
 	if (!items.length || opts.dryRun) return result;
 
-	const group: Group = { id: newId("g"), createdAt: new Date().toISOString(), items };
+	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const group = captureGroup(items);
+	if (requests.length) {
+		group.ghostty = instance() ?? undefined;
+		group.pendingUntil = Date.now() + timeoutMs + 20_000;
+	}
 	if (opts.note) group.note = opts.note;
 	result.groupId = group.id;
 	update((s) => {
@@ -271,7 +291,6 @@ export function stash(opts: StashOptions): StashResult {
 	});
 	logHistory("stash", group);
 
-	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	for (const { pid, item } of requests) {
 		if (item.remote || item.kind !== "pi") {
 			try { requestAgent(item, group.id, timeoutMs); }
@@ -298,98 +317,139 @@ function spawnReaper(groupId: string, timeoutMs: number) {
 	child.unref();
 }
 
-interface Ack {
-	itemId: string;
-	sessionId: string;
-	sessionFile: string | null;
-	cwd: string;
-	name: string | null;
-	interrupted: boolean;
-	lastUser: string;
-	lastAssistant: string;
+function matches(ack: Ack | null | undefined, item: Item, groupId: string): ack is Ack {
+	return !!ack && ack.itemId === item.id && ack.sessionId === item.sessionId && ack.pid === item.pid &&
+		(ack.groupId === groupId || (ack.groupId === undefined && item.kind !== "pi")) &&
+		(ack.identity === undefined || ack.identity === item.identity) && typeof ack.cwd === "string" && ack.cwd.startsWith("/") &&
+		(ack.name == null || typeof ack.name === "string") && typeof ack.interrupted === "boolean" &&
+		(ack.sessionFile === null || typeof ack.sessionFile === "string" && ack.sessionFile.startsWith("/")) &&
+		(item.kind !== "pi" || !item.sessionFile || item.sessionFile === ack.sessionFile);
 }
 
-/**
- * Background half of a stash: wait for an exit or confirmed native thread end,
- * record the acknowledgement, then close the terminal. Unconfirmed stops stay open.
- */
-export async function reap(groupId: string, timeoutMs: number) {
+interface Resolution {
+	item: Item;
+	ack?: Ack;
+	/** Only the active reaper can close, and only after a verified stop. */
+	close?: boolean;
+	/** Confirmed still running, or no transcript to recover. */
+	drop?: boolean;
+}
+
+function localAck(item: Item, groupId: string) {
+	const ack = readJson<Ack>(join(ACK_DIR, `${item.pid}.json`));
+	return matches(ack, item, groupId) ? ack : undefined;
+}
+
+function cleanup(item: Item) {
+	if (item.remote) {
+		try { cancelAgent(item); } catch {}
+		return;
+	}
+	for (const dir of [REQUEST_DIR, ACK_DIR]) {
+		const path = join(dir, `${item.pid}.json`);
+		if (readJson<{ itemId: string }>(path)?.itemId === item.id) rmSync(path, { force: true });
+	}
+}
+
+// Commit before closing. A watchdog and a reaper can race: only the winner
+// of the pending -> stashed transition may act on the terminal.
+function settle(groupId: string, results: Resolution[]) {
+	if (!results.length) return;
+	const applied: Resolution[] = [];
+	update((s) => {
+		const g = s.groups.find((x) => x.id === groupId);
+		if (!g) return;
+		for (const result of results) {
+			const { item, ack, drop } = result;
+			const target = g.items.find((i) => i.id === item.id && i.status === "pending");
+			if (!target) continue;
+			applied.push(result);
+			const file = ack?.sessionFile ?? target.sessionFile;
+			if (drop || !file) {
+				g.items = g.items.filter((i) => i !== target);
+				continue;
+			}
+			target.status = "stashed";
+			target.sessionFile = file;
+			delete target.pid;
+			delete target.identity;
+			// An unconfirmed recovery must never auto-submit a prompt.
+			target.interrupted = ack?.interrupted || undefined;
+			if (ack) {
+				target.cwd = ack.cwd;
+				if (ack.name) target.title = target.name = ack.name;
+				target.lastUser = ack.lastUser || undefined;
+				target.lastAssistant = ack.lastAssistant || undefined;
+			}
+		}
+		if (!g.items.some((i) => i.status === "pending")) {
+			delete g.pendingUntil;
+			delete g.ghostty;
+		}
+	});
+	for (const { item } of applied) cleanup(item);
+	return applied;
+}
+
+/** Recover abandoned entries on startup and each watch tick. Never signal an
+ * agent or close a terminal on the strength of an old pid or a new Ghostty. */
+export function reconcilePending(ghostty: string | null, previous?: string) {
+	for (const g of load().groups) {
+		const pending = g.items.filter((i) => i.status === "pending");
+		if (!pending.length) continue;
+		const owner = g.ghostty ?? previous;
+		const gone = !ghostty || (owner && owner !== ghostty);
+		const until = g.pendingUntil ?? Date.parse(g.createdAt) + DEFAULT_TIMEOUT_MS + 20_000;
+		if (!gone && Date.now() <= until) continue;
+		const results = pending.map((item) => {
+			const ack = item.remote ? undefined : localAck(item, g.id);
+			const running = !gone && !item.remote && item.pid && alive(item.pid);
+			return { item, ack, drop: !!running && !ack };
+		});
+		settle(g.id, results);
+		logHistory("reap-recovered", { groupId: g.id, items: pending.map((i) => i.id) });
+	}
+}
+
+/** Wait for a matching acknowledgement and an exit or verified native thread end. */
+export async function reap(groupId: string, timeoutMs: number, close = closeTerminals) {
 	const deadline = Date.now() + timeoutMs + 20_000;
 	for (;;) {
 		const group = load().groups.find((g) => g.id === groupId);
 		const pending = group?.items.filter((i) => i.status === "pending") ?? [];
 		if (!pending.length) return;
-
-		const done: string[] = [];
-		const finished: { item: Item; ack: Ack | null }[] = [];
-		const failed = new Set<string>();
+		const expired = Date.now() >= deadline;
+		const results: Resolution[] = [];
 		for (const item of pending) {
-			if (item.remote || item.kind !== "pi") {
-				try {
-					const p = pollAgent(item);
-					if (p.failed) { failed.add(item.id); continue; }
-					if (!p.done || !p.ack) continue;
-					if (p.ack.sessionFile && !agentFileExists({ ...item, sessionFile: p.ack.sessionFile })) { failed.add(item.id); continue; }
-					finished.push({ item, ack: p.ack as Ack });
-				} catch { continue; } // A network error is not proof of process exit.
-			} else {
-				if (alive(item.pid!)) continue;
-				finished.push({ item, ack: readJson<Ack>(join(ACK_DIR, `${item.pid}.json`)) });
-			}
-			done.push(item.terminalId!);
-		}
-		if (failed.size) {
-			update((s) => { const g = s.groups.find((g) => g.id === groupId); if (g) g.items = g.items.filter((i) => !failed.has(i.id)); });
-			for (const item of pending.filter((i) => failed.has(i.id))) { try { cancelAgent(item); } catch {} }
-			logHistory("reap-failed", { groupId, items: [...failed] });
-		}
-		if (finished.length) {
-			update((s) => {
-				const g = s.groups.find((x) => x.id === groupId);
-				if (!g) return;
-				for (const { item, ack } of finished) {
-					const target = g.items.find((i) => i.id === item.id);
-					if (!target) continue;
-					// pi writes nothing until the first message; like a blank browser tab, it isn't worth keeping.
-					const file = ack ? ack.sessionFile : target.sessionFile;
-					if (!file || (!target.remote && !existsSync(file))) {
-						g.items = g.items.filter((i) => i !== target);
-						continue;
-					}
-					target.status = "stashed";
-					if (ack) {
-						target.sessionId = ack.sessionId;
-						target.sessionFile = ack.sessionFile ?? target.sessionFile;
-						target.cwd = ack.cwd;
-						if (ack.name) target.title = target.name = ack.name;
-						target.lastUser = ack.lastUser || undefined;
-						target.lastAssistant = ack.lastAssistant || undefined;
-						target.interrupted = ack.interrupted || undefined;
-					}
-					delete target.pid;
-					delete target.identity;
+			if (!item.remote && item.kind === "pi") {
+				if (alive(item.pid!)) {
+					if (expired) results.push({ item, drop: true });
+					continue;
 				}
-			});
-			for (const { item } of finished) {
-				if (item.remote || item.kind !== "pi") { try { cancelAgent(item); } catch {} }
-				else rmSync(join(ACK_DIR, `${item.pid}.json`), { force: true });
+				const ack = localAck(item, groupId);
+				const recorded = !!ack?.sessionFile && existsSync(ack.sessionFile);
+				const blank = !!ack && !recorded && ack.lastUser === "" && ack.lastAssistant === "";
+				results.push({ item, ack, close: recorded || blank, drop: blank });
+				continue;
 			}
-			closeTerminals(done);
-		}
-
-		if (Date.now() > deadline) {
-			// Whatever is still running stays open; drop it from the stash.
-			update((s) => {
-				const g = s.groups.find((x) => x.id === groupId);
-				if (g) g.items = g.items.filter((i) => i.status !== "pending");
-			});
-			for (const item of pending) {
-				if (item.remote || item.kind !== "pi") { try { cancelAgent(item); } catch {} }
-				else rmSync(join(REQUEST_DIR, `${item.pid}.json`), { force: true });
+			try {
+				const p = pollAgent(item);
+				if (p.done && matches(p.ack, item, groupId)) {
+					const ack = p.ack;
+					// A transport failure after a confirmed stop must not erase the session.
+					const verified = !ack.sessionFile || checkSession({ ...item, sessionFile: ack.sessionFile, cwd: ack.cwd }) === "ready";
+					results.push({ item, ack, close: verified, drop: !ack.sessionFile });
+				} else if (p.failed || p.done || expired) results.push({ item, drop: !!p.pending });
+			} catch {
+				if (expired) results.push({ item }); // Unknown is not proof of exit or an empty session.
 			}
-			logHistory("reap-timeout", { groupId, items: pending.map((i) => i.id) });
-			return;
 		}
+		const applied = settle(groupId, results) ?? [];
+		const ids = applied.flatMap(({ item, close }) => close && item.terminalId ? [item.terminalId] : []);
+		if (ids.length) close(ids);
+		const kept = applied.filter((r) => !r.close).map((r) => r.item.id);
+		if (kept.length) logHistory(expired ? "reap-timeout" : "reap-unconfirmed", { groupId, items: kept });
+		if (expired || results.length === pending.length) return;
 		await new Promise((r) => setTimeout(r, 500));
 	}
 }

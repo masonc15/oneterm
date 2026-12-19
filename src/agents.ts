@@ -5,7 +5,8 @@ import type { LivePi } from "./procs.ts";
 const SCRIPT = new URL("../support/agents.py", import.meta.url).pathname;
 export interface Remote { host: string; argv: string[]; localCwd: string }
 export interface AgentLive extends LivePi { kind: "pi" | "claude" | "codex"; identity: string }
-export interface Poll { done?: boolean; failed?: boolean; pending?: boolean; ack?: AgentLive & { itemId: string; interrupted: boolean; lastUser?: string; lastAssistant?: string } }
+export interface Ack extends LivePi { itemId: string; groupId?: string; interrupted: boolean }
+export interface Poll { done?: boolean; failed?: boolean; pending?: boolean; ack?: Ack }
 
 /** Never send a request to a host implicitly: it must be opted into remoteHosts. */
 export function rpc<T>(data: unknown, remote?: Remote): T {
@@ -42,13 +43,25 @@ export function parseSsh(command: string, localCwd: string): Remote | null {
 }
 
 const cache = new Map<number, { at: number; result: RemoteProbe }>();
-export type RemoteProbe = { remote: Remote; live?: AgentLive; cwd?: string; skip?: string };
+export type RemoteProbe = { remote: Remote; live?: AgentLive; cwd?: string; skip?: string; unavailable?: boolean };
+
+// Only the Mac chooses the connection. Never merge the helper's response into it.
+export function probeResult(remote: Remote, data: Omit<RemoteProbe, "remote">): RemoteProbe {
+	if (typeof data.skip === "string" && data.skip) return { remote, skip: data.skip, unavailable: data.unavailable === true };
+	const a = data.live;
+	if (a && ["pi", "claude", "codex"].includes(a.kind) && Number.isSafeInteger(a.pid) && a.pid > 0 &&
+		typeof a.sessionId === "string" && a.sessionId && typeof a.identity === "string" && a.identity &&
+		typeof a.cwd === "string" && a.cwd.startsWith("/") && (a.name == null || typeof a.name === "string") &&
+		(a.sessionFile == null || typeof a.sessionFile === "string")) return { remote, live: a };
+	if (!a && typeof data.cwd === "string" && data.cwd.startsWith("/")) return { remote, cwd: data.cwd };
+	throw new Error("invalid SSH probe response");
+}
 /** Ask the host what is running behind an SSH tab, reusing an answer up to `maxAgeMs` old. */
 export function remoteAgent(pid: number, command: string, cwd: string, maxAgeMs = 2_000): RemoteProbe {
 	const remote = parseSsh(command, cwd);
 	if (!remote) return { remote: { host: "", argv: [], localCwd: cwd }, skip: "SSH needs a configured host and a simple ssh command" };
 	const cached = cache.get(pid);
-	if (cached && Date.now() - cached.at < maxAgeMs) return cached.result;
+	if (cached && Date.now() - cached.at < maxAgeMs && JSON.stringify(cached.result.remote) === JSON.stringify(remote)) return cached.result;
 	let result: RemoteProbe;
 	try {
 		const sockets = execFileSync("lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"], { encoding: "utf8", timeout: 2_000 });
@@ -57,8 +70,8 @@ export function remoteAgent(pid: number, command: string, cwd: string, maxAgeMs 
 			return m ? [[m[1] ?? m[2], m[3]]] : [];
 		});
 		if (connections.length !== 1) throw new Error("ambiguous SSH connection");
-		result = { remote, ...rpc<{ live?: AgentLive; cwd?: string; skip?: string }>({ action: "probe", connection: connections[0] }, remote) };
-	} catch { result = { remote, skip: "SSH helper unavailable or connection ambiguous" }; }
+		result = probeResult(remote, rpc({ action: "probe", connection: connections[0] }, remote));
+	} catch { result = { remote, skip: "SSH helper unavailable or connection ambiguous", unavailable: true }; }
 	cache.set(pid, { at: Date.now(), result });
 	return result;
 }
@@ -72,8 +85,14 @@ export function pollAgent(item: Item): Poll {
 export function cancelAgent(item: Item) {
 	return rpc({ action: "cancel", item }, item.remote);
 }
-export function agentFileExists(item: Item): boolean {
-	if (!item.sessionFile) return false;
-	try { return rpc<{ exists: boolean }>({ action: "exists", path: item.sessionFile }, item.remote).exists; }
-	catch { return false; }
+/** Older SSH helpers check only the transcript. The remote launch also gates exec on cd. */
+export function checkSession(item: Item): "ready" | "missing" | "missingDirs" | "unavailable" {
+	if (!item.sessionFile) return "missing";
+	try {
+		const { exists, directory } = rpc<{ exists: boolean; directory?: boolean }>(
+			{ action: "exists", path: item.sessionFile, cwd: item.cwd }, item.remote);
+		if (directory === false) return "missingDirs";
+		if (exists === false) return "missing";
+		return exists === true ? "ready" : "unavailable";
+	} catch { return "unavailable"; }
 }

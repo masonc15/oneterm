@@ -131,12 +131,16 @@ def transition(state, event, data, requested):
     key = data.get('tool_use_id')
     output = None
     if event == 'UserPromptSubmit':
+        state.pop('completed', None)
+        state.pop('stoppedEarly', None)
         state['phase'] = 'busy'
         state['lastUser'] = re.sub(r'\s+', ' ', data.get('prompt') or '')[:280]
         if requested:
             output = {'continue': False, 'stopReason': 'Session is being stashed by oneterm.'}
     elif event == 'PreToolUse':
+        state.pop('completed', None)
         if requested:
+            state['stoppedEarly'] = True
             output = {'hookSpecificOutput': {'hookEventName': event, 'permissionDecision': 'deny', 'permissionDecisionReason': 'Session is being stashed by oneterm.'}}
         elif key:
             if (data.get('tool_input') or {}).get('run_in_background') or data.get('tool_name') in {'spawn_agent', 'Agent'}:
@@ -161,10 +165,13 @@ def transition(state, event, data, requested):
         # Leave its result intact and stop the process once this batch has drained.
         if requested and not tools and not state.get('background'):
             state['phase'] = 'safe'
+            if output:
+                state['stoppedEarly'] = True
     elif event in {'Stop', 'StopFailure'}:
         if 'background_tasks' in data:
             state['background'] = bool(data['background_tasks'] or data.get('session_crons'))
         state['phase'] = 'background' if state.get('background') else 'idle'
+        state['completed'] = event == 'Stop' and not tools and not state.get('background') and not state.get('stoppedEarly')
         state['lastAssistant'] = re.sub(r'\s+', ' ', (data.get('last_assistant_message') or ''))[:280]
         if requested:
             output = {'continue': False, 'stopReason': 'Session stashed by oneterm.'}
@@ -338,19 +345,20 @@ def probe(connection):
     matched = [p for p in procs.values() if p['tty'] not in {'?', '??', '-'} and mine(p)]
     ttys = {p['tty'] for p in matched}
     if len(ttys) != 1:
-        return {'skip': 'SSH terminal could not be matched (multiplexing is not supported)'}
+        return {'skip': 'SSH terminal could not be matched (multiplexing is not supported)', 'unavailable': True}
     tty = next(iter(ttys))
     group = [p for p in procs.values() if p['tty'] == tty and p['pgid'] == p['tpgid']]
     registered = [s for s in live() if any(p['pid'] == s['pid'] for p in group)]
     if len(registered) == 1:
         return {'live': registered[0]}
     leader = next((p for p in group if p['pid'] == p['pgid']), None)
-    if leader and Path(leader['args'].split()[0]).name.lstrip('-') in SHELLS and all(
-            Path(p['args'].split()[0]).name.lstrip('-') in SHELLS for p in group):
+    words = leader['args'].split() if leader else []
+    if (len(group) == 1 and words and Path(words[0]).name.lstrip('-') in SHELLS
+            and all(re.fullmatch(r'-[il]+|--login|--interactive', arg) for arg in words[1:])):
         try:
             return {'cwd': cwd_of(leader['pid'])}
         except (OSError, subprocess.CalledProcessError, StopIteration):
-            pass
+            return {'skip': 'SSH directory unavailable', 'unavailable': True}
     return {'skip': 'remote program needs oneterm hooks or is still running'}
 
 
@@ -402,7 +410,9 @@ def poll(item):
             return {'pending': True}
         if identity(pid) != item['identity']:
             return {'failed': True}
-        ack = dict(s, itemId=item['id'], interrupted=req.get('interrupted', False), sessionFile=s.get('sessionFile') if has_transcript else None)
+        interrupted = req.get('interrupted', False) and not s.get('completed', False)
+        ack = dict(s, itemId=item['id'], groupId=req.get('groupId'), interrupted=interrupted,
+                   sessionFile=s.get('sessionFile') if has_transcript else None)
         write(ackpath, ack)
         os.kill(pid, signal.SIGTERM)
     return {'pending': True}
@@ -470,6 +480,8 @@ def main():
             result = cancel(data['item'])
         elif action == 'exists':
             result = {'exists': Path(data['path']).is_file()}
+            if 'cwd' in data:
+                result['directory'] = Path(data['cwd']).is_dir()
         else:
             raise ValueError('unknown action')
         print(json.dumps(result))
