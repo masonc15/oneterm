@@ -11,8 +11,8 @@
  *   working              let the running tool call finish, block tool calls that
  *                        have not started, stop before the next model request
  *
- * then writes ~/.oneterm/acks/<pid>.json with a short snapshot and exits pi. A hard
- * timeout aborts whatever is still running so a stuck tool can't keep the tab open.
+ * then writes ~/.oneterm/acks/<pid>.json with a short snapshot and exits pi.
+ * If the deadline passes first, only the stash request expires.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -84,7 +84,7 @@ export default function oneterm(pi: ExtensionAPI) {
 	let promptOpen = false;
 	/** A run is going: from agent_start until agent_settled. */
 	let running = false;
-	let stash: { request: StashRequest; at: number; midTask: boolean; timer: NodeJS.Timeout } | null = null;
+	let stash: { request: StashRequest; deadline: number; midTask: boolean; timer: NodeJS.Timeout } | null = null;
 	let finalized = false;
 
 	const register = (ctx: ExtensionContext) => {
@@ -102,13 +102,27 @@ export default function oneterm(pi: ExtensionAPI) {
 		});
 	};
 
+	const expire = (ctx: ExtensionContext) => {
+		if (!stash) return;
+		clearTimeout(stash.timer);
+		stash = null;
+		if (ctx.hasUI) ctx.ui.setStatus("oneterm", undefined);
+	};
+
+	// A busy event loop can deliver a boundary before an overdue timer.
+	const active = (ctx: ExtensionContext) => {
+		if (stash && Date.now() >= stash.deadline) expire(ctx);
+		return stash !== null && !finalized;
+	};
+
 	const finalize = (ctx: ExtensionContext) => {
-		if (finalized || !stash) return;
+		if (!active(ctx) || !stash) return;
 		finalized = true;
 		clearTimeout(stash.timer);
 		mkdirSync(ACK_DIR, { recursive: true });
 		writeAtomic(join(ACK_DIR, `${process.pid}.json`), {
 			pid: process.pid,
+			identity: PROCESS_IDENTITY,
 			groupId: stash.request.groupId,
 			itemId: stash.request.itemId,
 			sessionId: ctx.sessionManager.getSessionId(),
@@ -136,20 +150,16 @@ export default function oneterm(pi: ExtensionAPI) {
 		if ((request.sessionId && request.sessionId !== ctx.sessionManager.getSessionId()) ||
 			(request.identity && request.identity !== PROCESS_IDENTITY) ||
 			(request.expiresAt && request.expiresAt < Date.now() / 1000)) return;
-		const idle = ctx.isIdle() && !promptOpen;
-		const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-		const timer = setTimeout(() => {
-			// The step outlived the grace period: stop it and stash anyway.
-			ctx.abort();
-			setTimeout(() => finalize(ctx), 3_000);
-		}, timeoutMs);
-		stash = { request, at: Date.now(), midTask: !idle, timer };
+		const idle = ctx.isIdle() && !running && !promptOpen;
+		const deadline = Math.min(Date.now() + (request.timeoutMs ?? DEFAULT_TIMEOUT_MS), (request.expiresAt ?? Infinity) * 1000);
+		if (deadline <= Date.now()) return;
+		const timer = setTimeout(() => expire(ctx), deadline - Date.now());
+		stash = { request, deadline, midTask: !idle, timer };
 		if (idle) return finalize(ctx);
 		if (ctx.hasUI) ctx.ui.setStatus("oneterm", "⏸ oneterm: stashing after this step");
 		if (promptOpen) {
-			// Nobody is there to answer; cancel the question and stash.
+			// Wait for agent_settled even when cancelling a question.
 			ctx.abort();
-			setTimeout(() => finalize(ctx), 3_000);
 		}
 	};
 
@@ -184,8 +194,8 @@ export default function oneterm(pi: ExtensionAPI) {
 	});
 
 	// Tool calls that had not started when the stash arrived are skipped, and the run ends after this batch.
-	pi.on("tool_call", () => {
-		if (!stash) return;
+	pi.on("tool_call", (_event, ctx) => {
+		if (!active(ctx)) return;
 		return {
 			block: true,
 			reason: "Not run: the user stashed this session with oneterm. Re-run this call if it is still needed after resuming.",
@@ -195,10 +205,11 @@ export default function oneterm(pi: ExtensionAPI) {
 
 	// A turn's tool calls have all finished; stop before the next model request.
 	pi.on("turn_end", (_event, ctx) => {
-		if (stash) ctx.abort();
+		if (active(ctx)) ctx.abort();
 	});
 
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", (_event, ctx) => {
+		expire(ctx);
 		watcher?.close();
 		watcher = null;
 	});
