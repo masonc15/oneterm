@@ -79,6 +79,20 @@ In a new Ghostty tab, `ssh nuada` now keeps the last 200 lines of output (up to 
 
 Printed secrets can be in that text. It's kept in owner-only files under `~/.oneterm/scrollback/`, not in the hub, history or restore command. Deleting a stashed shell removes its file. The Mac agent cleans up unreferenced files once they're at least an hour old. Older tabs without a recording reconnect as before.
 
+### Stash backups
+
+The Mac keeps up to 30 versions of `stash.json` in `~/.oneterm/backups/stash/`. It saves a private copy at agent startup, on the first save and before replacing a changed stash. It skips consecutive duplicates. If it can't back up the previous version, it won't overwrite it. These files include saved commands and message excerpts, not transcripts or SSH scrollback.
+
+To inspect a backup without touching the live stash, copy it to a temporary folder. Pick a file from `ls -t ~/.oneterm/backups/stash/` and substitute its name below.
+
+```sh
+scratch=$(mktemp -d)
+cp ~/.oneterm/backups/stash/stash-TIMESTAMP.json "$scratch/stash.json"
+ONETERM_HOME="$scratch" oneterm ls
+```
+
+To reopen a missing local agent session, run `ONETERM_HOME="$scratch" oneterm restore ID` with its item ID. This leaves your current stash alone. It still needs the original transcript and folder. Remove the temporary copy when you're finished.
+
 ### The phrixus shortcut
 
 `phrixus` and `phrixus NAME` in Ghostty use autossh and zmx. Unlike plain SSH, stashing detaches the live session. Jobs keep running, and restore reattaches with the existing scrollback and keychain access. No agent is stopped or sent a prompt. If the server is unreachable, already attached, or the name now belongs to another session, the entry stays in the stash.

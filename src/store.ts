@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -10,6 +11,8 @@ const STASH_FILE = join(HOME, "stash.json");
 const MARKDOWN_FILE = join(HOME, "stash.md");
 const HISTORY_FILE = join(HOME, "history.jsonl");
 const LOCK_DIR = join(HOME, "stash.lock");
+const SNAPSHOTS = join(HOME, "backups", "stash");
+const KEEP_SNAPSHOTS = 30;
 
 export type ItemKind = "pi" | "claude" | "codex" | "shell" | "ssh" | "command";
 export type ItemStatus = "pending" | "stashed";
@@ -119,9 +122,10 @@ export function writeAtomic(path: string, data: string) {
 	renameSync(tmp, path);
 }
 
-export function load(): Stash {
+function readStash(): { stash: Stash; raw?: string } {
 	try {
-		const s: Stash = JSON.parse(readFileSync(STASH_FILE, "utf8"));
+		const raw = readFileSync(STASH_FILE, "utf8");
+		const s: Stash = JSON.parse(raw);
 		if (s?.version !== 1 || !Array.isArray(s.groups) || !s.groups.every((g) =>
 			typeof g?.id === "string" && typeof g.createdAt === "string" && Array.isArray(g.items) && g.items.every((i) =>
 				typeof i?.id === "string" && typeof i.title === "string" && typeof i.cwd === "string" && typeof i.tabKey === "string" &&
@@ -129,19 +133,37 @@ export function load(): Stash {
 			throw new Error("invalid or unsupported stash format");
 		// Older entries have only a tab id, unique within the original capture.
 		for (const g of s.groups) for (const i of g.items) i.splitId ??= `${g.id}/${i.tabKey}`;
-		return s;
+		return { stash: s, raw };
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, groups: [] };
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return { stash: { version: 1, groups: [] } };
 		throw new Error(`oneterm: cannot read ${STASH_FILE}: ${(err as Error).message}`);
 	}
+}
+
+export function load(): Stash {
+	return readStash().stash;
+}
+
+// Snapshot the validated bytes, not the mutated object. Only rotate our own files.
+function backup(raw: string) {
+	mkdirSync(SNAPSHOTS, { recursive: true, mode: 0o700 });
+	const files = readdirSync(SNAPSHOTS).filter((name) => /^stash-\d{13}\.json$/.test(name)).sort();
+	const latest = files.at(-1);
+	if (latest && readFileSync(join(SNAPSHOTS, latest), "utf8") === raw) return;
+	const stamp = Math.max(Date.now(), latest ? Number(latest.slice(6, -5)) + 1 : 0);
+	const tmp = join(SNAPSHOTS, `.${randomUUID()}.tmp`);
+	try {
+		writeFileSync(tmp, raw, { flag: "wx", mode: 0o600, flush: true });
+		renameSync(tmp, join(SNAPSHOTS, `stash-${stamp}.json`));
+	} finally { rmSync(tmp, { force: true }); }
+	for (const name of files.slice(0, Math.max(0, files.length + 1 - KEEP_SNAPSHOTS))) rmSync(join(SNAPSHOTS, name));
 }
 
 function sleepSync(ms: number) {
 	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** Read-modify-write the stash under a lock shared by the CLI, the reaper, and the web server. */
-export function update<T>(fn: (stash: Stash) => T): T {
+function locked<T>(fn: () => T): T {
 	ensureDirs();
 	const deadline = Date.now() + 5_000;
 	for (;;) {
@@ -158,15 +180,35 @@ export function update<T>(fn: (stash: Stash) => T): T {
 		}
 	}
 	try {
-		const stash = load();
-		const result = fn(stash);
-		stash.groups = stash.groups.filter((g) => g.items.length > 0);
-		writeAtomic(STASH_FILE, `${JSON.stringify(stash, null, 2)}\n`);
-		writeAtomic(MARKDOWN_FILE, toMarkdown(stash));
-		return result;
+		return fn();
 	} finally {
 		rmSync(LOCK_DIR, { recursive: true, force: true });
 	}
+}
+
+/** Protect an existing stash at agent startup, even before the first edit. */
+export function backupStash() {
+	locked(() => {
+		const { raw } = readStash();
+		if (raw) backup(raw);
+	});
+}
+
+/** Read-modify-write under the lock shared by the CLI, reaper and agent. */
+export function update<T>(fn: (stash: Stash) => T): T {
+	return locked(() => {
+		const { stash, raw } = readStash();
+		const before = JSON.stringify(stash);
+		const result = fn(stash);
+		stash.groups = stash.groups.filter((g) => g.items.length > 0);
+		if (before === JSON.stringify(stash)) return result;
+		const next = `${JSON.stringify(stash, null, 2)}\n`;
+		const markdown = toMarkdown(stash);
+		backup(raw ?? next);
+		writeAtomic(STASH_FILE, next);
+		writeAtomic(MARKDOWN_FILE, markdown);
+		return result;
+	});
 }
 
 export function logHistory(event: string, data: unknown) {

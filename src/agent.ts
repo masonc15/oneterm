@@ -11,7 +11,7 @@ import { withFrInfo } from "./fr.ts";
 import { move, remove, rename, restore } from "./restore.ts";
 import { notify, startNudge } from "./nudge.ts";
 import { countTabs, stash } from "./stash.ts";
-import { displayCwd, HOME, load, readJson, restoreCommand } from "./store.ts";
+import { backupStash, displayCwd, HOME, load, readJson, restoreCommand } from "./store.ts";
 
 interface HubConfig {
 	url: string;
@@ -109,6 +109,8 @@ export async function processBatch(actions: Action[], handled: Map<string, { res
 }
 
 export async function agent() {
+	try { backupStash(); }
+	catch (err) { log(`backup failed: ${(err as Error).message}`); }
 	const config = hubConfig();
 	watchGhostty(config?.url ?? null);
 	if (!config) {
