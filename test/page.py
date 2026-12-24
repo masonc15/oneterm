@@ -17,9 +17,9 @@ def item(key, kind, **extra):
                 cwdShort='/tmp/repo', title='Terminal ' + key, **extra)
 
 
-state = dict(mac=dict(online=True), groups=[
-    dict(id='g1', createdAt=now, name='Current', items=[
-        item('one', 'pi', lastUser='Merge a patch'),
+state = dict(mac=dict(online=True, syncedAt=now), groups=[
+    dict(id='g1', createdAt=now, name='Current', note='Ghostty closed with these still open.', items=[
+        item('one', 'pi', lastUser='Merge a patch', lastAssistant='**8 faces left!**', summary='Elixirs'),
         item('two', 'codex', summary='Ready for review'),
         item('three', 'shell', remote=dict(host='nuada')),
         item('four', 'shell', remote=dict(host='phrixus'), live=dict(state='detached', checkedAt=now)),
@@ -27,6 +27,7 @@ state = dict(mac=dict(online=True), groups=[
     dict(id='g2', createdAt=0, note='Archive', items=[item('five', 'claude')]),
 ])
 posts = []
+hub_down = False
 
 
 def route_request(route):
@@ -37,7 +38,10 @@ def route_request(route):
     elif path.startswith('fonts/'):
         route.fulfill(path=WEB / path)
     elif path == 'api/state':
-        route.fulfill(json=state)
+        if hub_down:
+            route.fulfill(status=503, body='unavailable')
+        else:
+            route.fulfill(json=state)
     elif path in ('api/restore', 'api/delete'):
         posts.append((path, req.post_data_json))
         route.fulfill(json=dict(restored=[], missing=[], deleted=1))
@@ -57,7 +61,34 @@ with sync_playwright() as pw:
     search = page.get_by_role('searchbox')
     kind = page.get_by_role('combobox')
     expect(rows).to_have_count(4)
+    warning = page.locator('#sync-warning')
+    mac = page.locator('#mac')
+    expect(warning).to_be_hidden()
+    expect(mac).to_contain_text('Mac online · Last sync')
+    expect(rows.first).to_contain_text('Last reply: 8 faces left!')
     expect(page.locator('.chip')).to_have_text('Running · detached')
+    state['mac']['syncedAt'] = now - 420_000
+    page.evaluate('refresh(true)')
+    expect(warning).to_contain_text('Recent sessions may be missing')
+    state['mac']['syncedAt'] = now
+    state['tabs'] = dict(all=dict(tabs=1), list=[dict(title='old tab', key='old', kind='pi')])
+    page.evaluate('refresh(true)')
+    expect(page.locator('.tab')).to_have_count(1)
+    hub_down = True
+    page.reload()
+    expect(mac).to_contain_text('Hub unreachable')
+    expect(warning).to_be_visible()
+    expect(page.locator('.tab')).to_have_count(0)
+    expect(rows).to_have_count(4)
+    expect(page.locator('.chip')).to_have_text('Not verified')
+    hub_down = False
+    state.pop('tabs')
+    state['groups'][0]['items'].append(item('six', 'pi'))
+    expect(rows).to_have_count(5)
+    expect(warning).to_be_hidden()
+    expect(page.locator('.chip')).to_have_text('Running · detached')
+    state['groups'][0]['items'].pop()
+    page.evaluate('refresh(true)')
     search.fill('archive CLAUDE')
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text('Terminal five')
@@ -91,6 +122,13 @@ with sync_playwright() as pw:
     live['checkedAt'] = now
     page.evaluate('refresh(true)')
     expect(rows).to_contain_text('Not verified')
+    expect(warning).to_be_visible()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    state.update(groups=[], mac=dict(online=False, syncedAt=None))
+    page.get_by_text('Clear filters').click()
+    page.evaluate('refresh(true)')
+    expect(warning).to_contain_text('first sync')
+    expect(page.get_by_text('Nothing stashed')).to_have_count(0)
     assert not errors, errors
     browser.close()
-    print('Browser checks passed: older groups, search, hidden rows, live states, offline and mobile')
+    print('Browser checks passed: stale, cache, hub failure, reconnect, recovered reply, search, live states, offline and mobile')

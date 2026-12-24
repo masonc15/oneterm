@@ -195,6 +195,8 @@
   .mac::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #b9b6ae; }
   .mac.on { color: #2f7a3e; }
   .mac.on::before { background: #3ea152; }
+  .mac::before { flex: none; }
+  #sync-warning { margin: 16px 0 0; color: #804b00; background: var(--warn-soft); padding: 9px 12px; border-radius: 6px; font-size: 14px; }
   .chip.queued { background: var(--accent-soft); color: var(--accent); }
   .chip.queued button { color: inherit; text-decoration: underline; margin-left: 6px; font-size: 12px; }
   .del:hover { background: #f3e7e6; color: var(--danger); }
@@ -260,6 +262,7 @@
     </div>
   </header>
   <section class="shelf" id="shelf" aria-label="Open Ghostty tabs"></section>
+  <p id="sync-warning" role="status" hidden></p>
   <div role="search" class="filters" id="filters" hidden>
     <input id="search" type="search" aria-label="Search stash" placeholder="Search titles, folders, hosts or messages" autocomplete="off" aria-controls="list">
     <select id="kind" aria-label="Terminal type" aria-controls="list">
@@ -296,10 +299,10 @@ let lastJson = "";
 // Discard snapshots cached before generic command arguments stayed on the Mac.
 try { localStorage.removeItem("oneterm-state"); } catch {}
 const SAVED = "oneterm-state-v2";
-/** The last tab count, kept for a while: the hub has none until the Mac recounts, which
- * takes a moment after the page loads, and the buttons shouldn't blank meanwhile. */
-let knownTabs = null;
-const KEEP_TABS_MS = 10 * 60_000;
+// A cached stash is useful, but old tab IDs are not safe targets for Stash.
+let lastSync = null;
+let pendingRefresh = null;
+const STALE_MS = 6 * 60_000; // The agent republishes unchanged groups every five minutes.
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -373,7 +376,7 @@ function liveChip(live) {
   return el("span", { class: `chip ${style}`, title, "data-live-check": live.checkedAt }, text);
 }
 
-function itemRow(item, prev) {
+function itemRow(item, prev, recovered) {
   const pending = item.status === "pending" || Boolean(item.queuedAction);
   const restore = () => act("/api/restore", { itemIds: [item.id] }, restoredText);
   const title = pending
@@ -391,8 +394,10 @@ function itemRow(item, prev) {
   else if (item.live) chips.push(liveChip(item.live));
   else if (item.interrupted) chips.push(el("span", { class: "chip warn", title: "The agent stopped mid-task. Restoring it tells the agent to carry on." }, "stopped mid-task"));
   const said = item.lastAssistant || (item.lastUser ? `You: ${item.lastUser}` : "");
-  // fr's summary says where the session stands; the agent's last words are on hover.
-  const second = item.summary
+  // A generated summary can predate the last turn saved at shutdown.
+  const second = recovered && item.kind === "pi" && item.lastAssistant
+    ? el("div", { class: "line2", title: said }, `Last reply: ${said.replace(/\*\*/g, "")}`)
+    : item.summary
     ? el("div", { class: "line2 summary", title: said ? `Last reply: ${said}` : null }, item.summary)
     : said
     ? el("div", { class: "line2", title: said }, said)
@@ -608,7 +613,7 @@ function groupBlock(g, filtered = false) {
             act("/api/delete", target, (r) => `Deleted ${plural(r.deleted, "terminal")}`);
         } }, filtered ? "Delete matches" : "Delete all")),
       g.note ? el("div", { class: "note" }, g.note) : null),
-    el("ul", { class: "items" }, g.items.map((item, i) => itemRow(item, g.items[i - 1]))),
+    el("ul", { class: "items" }, g.items.map((item, i) => itemRow(item, g.items[i - 1], g.note === "Ghostty closed with these still open."))),
   );
 }
 
@@ -632,12 +637,25 @@ let redrawing = false;
 /** A stash from the shelf is under way. */
 let stashing = false;
 
-function renderMac(mac, tabs) {
+function renderSync(mac, problem = "") {
   const node = document.getElementById("mac");
-  node.className = `mac${mac.online ? " on" : ""}`;
-  node.textContent = mac.online ? "Mac online" : mac.seenAt ? `Mac offline · seen ${ago(new Date(mac.seenAt).toISOString())}` : "Mac never connected";
-  macOnline = mac.online;
-  lastTabs = mac.online ? tabs : null;
+  const warning = document.getElementById("sync-warning");
+  const synced = mac.syncedAt;
+  const current = !problem && mac.online && synced && Date.now() - synced < STALE_MS;
+  const status = problem || (mac.online ? "Mac online" : mac.seenAt ? "Mac offline" : "Waiting for Mac");
+  const when = synced ? new Date(synced).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+  node.className = `mac${current ? " on" : ""}`;
+  node.textContent = `${status} · ${when ? `Last sync ${when}` : "Not synced yet"}`;
+  const message = current ? "" : !synced ? "Waiting for the first sync. This list may be incomplete."
+    : "Recent sessions may be missing. This list updates automatically when the Mac syncs.";
+  if (warning.textContent !== message) warning.textContent = message;
+  warning.hidden = !message;
+}
+
+function renderMac(mac, tabs, problem) {
+  renderSync(mac, problem);
+  macOnline = !problem && mac.online;
+  lastTabs = macOnline ? tabs : null;
   renderShelf();
 }
 
@@ -703,7 +721,7 @@ function renderShelf() {
   const n = picked.size;
   const all = tabs?.all.tabs || 0;
   const kept = rows.filter((t) => t.kept).length;
-  const status = !macOnline ? el("span", {}, "Mac offline")
+  const status = !macOnline ? el("span", {}, "Tabs unavailable")
     : !tabs ? el("span", {}, "Looking at Ghostty…")
     : el("span", { class: over ? "over" : "" },
       `${plural(rows.length, "tab")} open${over ? ` · ${over} over your limit` : ""}${kept ? ` · ${kept} can't be stashed` : ""}`);
@@ -718,7 +736,7 @@ function renderShelf() {
     shelf.replaceChildren(
       el("div", { class: "shelf-meta" }, el("strong", {}, "Ghostty"), status, acts),
       el("div", { class: "strip", "aria-busy": stashing ? "true" : null },
-        !macOnline ? el("div", { class: "strip-off" }, "Can't see Ghostty while the Mac is offline. Reopens and deletes wait until it's back.")
+        !macOnline ? el("div", { class: "strip-off" }, "Waiting for a connection to Ghostty…")
           : !tabs ? el("div", { class: "strip-off" }, "Counting your tabs…")
           : rows.length ? strip : el("div", { class: "strip-off" }, "No tabs open in Ghostty.")));
     if (focused) shelf.querySelector(`.tab[data-key="${CSS.escape(focused)}"]`)?.focus();
@@ -766,16 +784,15 @@ function matchesItem(item, group, words) {
   return words.every((word) => text.includes(word));
 }
 
-function render(state) {
+function render(state, problem = "") {
   for (const [id, typed] of typedNames) {
     const g = state.groups.find((x) => x.id === id);
     if (!g || (g.name || "") === typed.name || Date.now() - typed.at > 30_000) typedNames.delete(id);
   }
-  if (state.tabs) knownTabs = { tabs: state.tabs, at: Date.now() };
-  const tabs = state.tabs || (state.mac.online && knownTabs && Date.now() - knownTabs.at < KEEP_TABS_MS ? knownTabs.tabs : null);
-  renderMac(state.mac, tabs);
+  lastSync = state.mac.syncedAt;
+  renderMac(state.mac, state.tabs, problem);
   const total = state.groups.reduce((n, g) => n + g.items.length, 0);
-  document.getElementById("total").textContent = total ? `${plural(total, "terminal")} in ${plural(state.groups.length, "group")}` : "Nothing stashed";
+  document.getElementById("total").textContent = total ? `${plural(total, "terminal")} in ${plural(state.groups.length, "group")}` : state.mac.syncedAt ? "Nothing stashed" : "Waiting for stash";
   document.title = total ? `oneterm (${total})` : "oneterm";
   savedGroups = state.groups;
   renderList();
@@ -798,6 +815,7 @@ function renderList() {
     }
   }
   if (!groups.length) {
+    if (!lastSync) { list.replaceChildren(); return; }
     list.replaceChildren(el("div", { class: "empty" },
       el("h2", {}, "Nothing stashed"),
       el("p", {}, "When the tabs pile up, stash them here and come back to one at a time."),
@@ -821,18 +839,26 @@ function renderList() {
 }
 
 async function refresh(force) {
-  if (drag || editing) return;
+  if (drag || editing || (pendingRefresh && !force)) return;
+  const request = pendingRefresh = AbortSignal.timeout(8000);
   try {
-    const res = await fetch("/api/state", { cache: "no-store" });
+    const res = await fetch("/api/state", { cache: "no-store", signal: request });
+    if (!res.ok) throw new Error(res.statusText);
     const text = await res.text();
-    if (!force && text === lastJson) return;
+    if (pendingRefresh !== request || drag || editing) return;
+    const state = JSON.parse(text);
+    if (!force && text === lastJson) return renderSync(state.mac);
+    render(state);
     lastJson = text;
-    render(JSON.parse(text));
-    try { localStorage.setItem(SAVED, JSON.stringify({ text, knownTabs })); } catch {}
+    try { localStorage.setItem(SAVED, JSON.stringify({ text })); } catch {}
   } catch {
+    if (pendingRefresh !== request) return;
     lastJson = "";
-    document.getElementById("total").textContent = "Can't reach the oneterm hub";
+    renderMac({ syncedAt: lastSync }, null, "Hub unreachable");
+    if (!lastSync) document.getElementById("total").textContent = "Waiting for stash";
+    renderList();
   } finally {
+    if (pendingRefresh === request) pendingRefresh = null;
     // A cached reply, unreachable hub or sleeping tab must not imply current status.
     for (const chip of list.querySelectorAll("[data-live-check]:not(.unknown)")) {
       if (Date.now() - Number(chip.dataset.liveCheck) >= 60_000) chip.replaceWith(liveChip({ state: "unknown" }));
@@ -860,10 +886,8 @@ let drawn = false;
 try {
   const saved = JSON.parse(localStorage.getItem(SAVED) || "null");
   if (saved) {
-    knownTabs = saved.knownTabs;
     const cached = JSON.parse(saved.text);
-    for (const g of cached.groups) for (const i of g.items) if (i.live) i.live.state = "unknown";
-    render(cached);
+    render(cached, "Checking for updates…");
     drawn = true;
   }
 } catch {}
