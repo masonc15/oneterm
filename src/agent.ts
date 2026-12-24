@@ -6,12 +6,12 @@
  */
 
 import { join } from "node:path";
-import { checkTabs } from "./closed.ts";
+import { checkTabs, recoverAtLogin } from "./closed.ts";
 import { withFrInfo } from "./fr.ts";
 import { move, remove, rename, restore } from "./restore.ts";
 import { notify, startNudge } from "./nudge.ts";
 import { countTabs, stash } from "./stash.ts";
-import { backupStash, displayCwd, HOME, load, readJson, restoreCommand } from "./store.ts";
+import { backupStash, displayCwd, type Group, HOME, load, readJson, restoreCommand } from "./store.ts";
 import { SessionMonitor } from "./phrixus.ts";
 
 interface HubConfig {
@@ -48,11 +48,11 @@ function log(message: string) {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The stash as the page shows it: newest group first, with fr's titles, display paths, and restore commands. */
-export function pageGroups(monitor?: SessionMonitor) {
+export function pageGroups(monitor?: SessionMonitor, cachedOnly = false) {
 	const groups = [...load().groups].reverse();
 	const items = groups.flatMap((g) => g.items);
-	if (monitor) void monitor.refresh(items.flatMap((i) => i.phrixus ? [i.phrixus] : []));
-	const titled = withFrInfo(items);
+	if (monitor && !cachedOnly) void monitor.refresh(items.flatMap((i) => i.phrixus ? [i.phrixus] : []));
+	const titled = withFrInfo(items, cachedOnly);
 	let at = 0;
 	return groups.map((g) => ({
 		id: g.id, createdAt: g.createdAt, name: g.name, note: g.note,
@@ -71,17 +71,22 @@ export function pageGroups(monitor?: SessionMonitor) {
 	}));
 }
 
-/** Look at Ghostty's tabs every WATCH_MS, starting now, so tabs lost to a reboot are saved at login. */
-function watchGhostty(hubUrl: string | null) {
+function announce(saved: Group, hubUrl: string | null) {
+	const n = new Set(saved.items.map((i) => i.tabKey)).size;
+	const titles = saved.items.map((i) => i.title).join(", ");
+	log(`saved ${saved.items.length} terminal(s) Ghostty closed: ${titles}`);
+	notify(`Saved ${n} tab${n === 1 ? "" : "s"} Ghostty closed`, titles, hubUrl && `${hubUrl}/`);
+}
+
+/** Look at Ghostty's tabs every WATCH_MS, starting now. */
+function watchGhostty(hubUrl: string | null, onSave?: () => void) {
 	const nudge = startNudge(hubUrl, log);
 	const check = () => {
 		try {
 			const { open, saved } = checkTabs();
 			if (saved) {
-				const n = new Set(saved.items.map((i) => i.tabKey)).size;
-				const titles = saved.items.map((i) => i.title).join(", ");
-				log(`saved ${saved.items.length} terminal(s) Ghostty closed: ${titles}`);
-				notify(`Saved ${n} tab${n === 1 ? "" : "s"} Ghostty closed`, titles, hubUrl && `${hubUrl}/`);
+				onSave?.();
+				announce(saved, hubUrl);
 			}
 			if (open !== null) nudge(open);
 		} catch (err) {
@@ -113,12 +118,14 @@ export async function processBatch(actions: Action[], handled: Map<string, { res
 }
 
 export async function agent() {
+	const started = Date.now();
+	log("agent starting");
 	try { backupStash(); }
 	catch (err) { log(`backup failed: ${(err as Error).message}`); }
 	const monitor = new SessionMonitor();
 	const config = hubConfig();
-	watchGhostty(config?.url ?? null);
 	if (!config) {
+		watchGhostty(null);
 		log(`no hub in ${join(HOME, "hub.json")}; watching Ghostty only`);
 		return;
 	}
@@ -139,27 +146,52 @@ export async function agent() {
 		return body;
 	};
 
-	// Push the stash when what the page would show changes (the stash itself, or a
-	// title fr wrote since), and now and then regardless.
+	// One writer for scheduled and urgent uploads. If Ghostty closes during a
+	// POST, read the new stash immediately after it settles, never in parallel.
 	let pushed = "";
 	let pushedAt = 0;
-	const pushIfChanged = async () => {
-		const body = JSON.stringify({ groups: pageGroups(monitor) });
-		if (body === pushed && Date.now() - pushedAt < HEARTBEAT_MS) return;
-		await call("/api/agent/state", { method: "POST", body });
-		pushed = body;
-		pushedAt = Date.now();
-	};
-	(async () => {
-		for (;;) {
-			try {
-				await pushIfChanged();
-			} catch (err) {
-				log(`push failed: ${(err as Error).message}`);
-			}
-			await sleep(1_000);
+	let pushing = false;
+	let urgent = true;
+	let timer: NodeJS.Timeout | undefined;
+	const push = async (timeoutMs = 15_000) => {
+		if (pushing) return;
+		clearTimeout(timer);
+		pushing = true;
+		const quick = urgent || !pushedAt;
+		urgent = false;
+		try {
+			const groups = pageGroups(monitor, quick);
+			const body = JSON.stringify({ groups });
+			if (body === pushed && Date.now() - pushedAt < HEARTBEAT_MS) return;
+			const sending = Date.now();
+			await call("/api/agent/state", { method: "POST", body }, timeoutMs);
+			pushed = body;
+			pushedAt = Date.now();
+			if (quick) log(`synced ${groups.reduce((n, g) => n + g.items.length, 0)} terminal(s) in ${pushedAt - sending}ms (${pushedAt - started}ms since start)`);
+		} catch (err) {
+			const cause = (err as Error).cause as NodeJS.ErrnoException | undefined;
+			log(`push failed: ${(err as Error).message}${cause?.code ? ` (${cause.code})` : ""}`);
+		} finally {
+			pushing = false;
+			timer = setTimeout(push, urgent ? 0 : 1_000);
 		}
-	})();
+	};
+
+	// A reboot can leave either a finished stash or just the old tab snapshot.
+	// Publish both before blocking Apple Events, remote probes or fr lookups.
+	let recovered: Group | null = null;
+	try { recovered = recoverAtLogin(); }
+	catch (err) { log(`recovery failed: ${(err as Error).message}`); }
+	log(`initial recovery finished in ${Date.now() - started}ms`);
+	// Allow one fast disconnect to recover before inspection. Never hold up the
+	// local watcher for more than the initial two-second network budget.
+	const deadline = Date.now() + 2_000;
+	await push(2_000);
+	const remaining = deadline - Date.now();
+	if (!pushedAt && remaining > 250) await push(remaining);
+	if (recovered) announce(recovered, config.url);
+	watchGhostty(config.url, () => { urgent = true; void push(); });
+	log(`initial Ghostty check complete in ${Date.now() - started}ms`);
 
 	const run = (action: Action): unknown => {
 		switch (action.type) {
@@ -183,7 +215,6 @@ export async function agent() {
 	// tell we got it, and a restore or stash must not happen twice.
 	const handled = new Map<string, { result: unknown; at: number }>();
 
-	log(`connected to ${config.url}`);
 	let failures = 0;
 	// The `at` of the last batch we received, so the hub can resend one that got lost.
 	let got = 0;

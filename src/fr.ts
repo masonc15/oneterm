@@ -66,14 +66,14 @@ function fetchMissing(sessions: Session[]) {
 }
 
 /** fr's view of each session it knows, by the session's position in the list. */
-export function frInfo(sessions: Session[]): (FrInfo | null)[] {
-	fetchMissing(sessions);
+export function frInfo(sessions: Session[], cachedOnly = false): (FrInfo | null)[] {
+	if (!cachedOnly) fetchMissing(sessions);
 	return sessions.map((s) => (s.sessionId && AGENTS.has(s.kind) ? cache.get(key(s))?.info ?? null : null));
 }
 
 /** These items with fr's title and summary where it has them. */
-export function withFrInfo<T extends Session & { title: string; summary?: string }>(items: T[]): (T & { summary?: string })[] {
-	const info = frInfo(items);
+export function withFrInfo<T extends Session & { title: string; summary?: string }>(items: T[], cachedOnly = false): (T & { summary?: string })[] {
+	const info = frInfo(items, cachedOnly);
 	return items.map((item, i) => {
 		const found = info[i];
 		return found ? { ...item, title: found.title, ...(found.summary ? { summary: found.summary } : {}) } : item;

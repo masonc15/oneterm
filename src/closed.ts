@@ -35,6 +35,21 @@ export interface OpenTabs {
 	previous: Item[];
 }
 
+function recover(last: OpenTabs, ghostty: string | null) {
+	const saved = saveClosed(last, ghostty);
+	rmSync(OPEN_FILE, { force: true });
+	return saved;
+}
+
+/** Fold an unprocessed snapshot into the first upload without querying live tabs.
+ * A clean shutdown already removed open.json, so it needs no process scan. */
+export function recoverAtLogin() {
+	const last = readJson<OpenTabs>(OPEN_FILE);
+	if (!last) return null;
+	const ghostty = instance();
+	return last.ghostty !== ghostty ? recover(last, ghostty) : null;
+}
+
 /**
  * Save the tabs of a Ghostty that is gone, then record what's open in the running
  * one. Returns the number of open tabs, or null if Ghostty couldn't be read, plus the
@@ -45,8 +60,7 @@ export function checkTabs(): { open: number | null; saved: Group | null } {
 	const last = readJson<OpenTabs>(OPEN_FILE);
 	let saved: Group | null = null;
 	if (last && last.ghostty !== ghostty) {
-		saved = saveClosed(last, ghostty);
-		rmSync(OPEN_FILE, { force: true });
+		saved = recover(last, ghostty);
 	} else reconcilePending(ghostty);
 	if (!ghostty) {
 		pruneTails([]);
